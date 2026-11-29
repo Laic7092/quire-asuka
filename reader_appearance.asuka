@@ -210,8 +210,8 @@ component Appearance(typeface: string, cacheBytes: int = 0) {
           }
         }
 
-        // 中文排版：默认跟在书里的 CSS 后面；TXT 书没有 CSS，所以三项
-        // 默认都是「跟随」= 关，想按纸书的规矩排就自己打开。
+        // 中文排版：默认开（TXT 没有 CSS，跟随原书就是全关）；想按书里
+        // 的 CSS 来，逐项选「跟随」。
         Text("中文排版") {
           font: .headline
           color: palette.ink
@@ -300,8 +300,23 @@ component Appearance(typeface: string, cacheBytes: int = 0) {
           selected: papers.index(p => p[0] == library.theme) ?? 0
           on change(i) { library.theme = papers[i][0] }
         }
+
+        Text("字体") {
+          font: .headline
+          color: palette.ink
+        }
+        Segmented(["宋体", "黑体"]) {
+          selected: if library.face == "sans" { 1 } else { 0 }
+          grow: 1
+          on change(i) { library.face = if i == 1 { "sans" } else { "serif" } }
+        }
+        Text("黑体在 iPhone 上是苹方；这台设备读不到时仍用宋体。") {
+          font: .caption
+          color: palette.muted
+          lines: 2
+        }
         if !typeface.isEmpty() {
-          Text("字体：{typeface}") {
+          Text("字体文件：{typeface}") {
             font: .footnote
             color: palette.muted
           }

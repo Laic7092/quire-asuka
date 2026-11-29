@@ -1,4 +1,4 @@
-// The book engine, called through its C ABI (ebook-engine 0.7.0's
+// The book engine, called through its C ABI (ebook-engine 0.7.1's
 // `crates/ebook-abi`): it parses EPUB and plain text, lays a chapter out into
 // pages, rasterizes a page to a file this app shows, and searches a book's
 // text.
@@ -143,6 +143,8 @@ extern fn eb_plain_cover_write(engine: Engine?, path: CString) -> Int32
 extern fn eb_plain_spine_count(engine: Engine?) -> UInt32
 extern fn eb_plain_spine_href(engine: Engine?, index: UInt32) -> CString
 extern fn eb_plain_register_font(engine: Engine?, data: bytes) -> Int32
+/// 正文的基准字号（px），见 c/engine.c：设置里的字号除以它才是倍率。
+extern fn quire_base_font_size(engine: Engine?) -> Float32
 
 /// The content height of the last scroll layout, in points.
 extern fn eb_plain_content_height(engine: Engine?) -> Float32
@@ -287,6 +289,13 @@ pub fn registerFont(id: Engine?, path: string) -> bool {
 pub fn registerFontBytes(id: Engine?, data: bytes) -> bool {
   if !isOpen(id) || data.isEmpty() { return false }
   return eb_plain_register_font(id, data) >= 0
+}
+
+/// 这本书正文的基准字号（px）：设置里的字号是绝对值，引擎的
+/// `font_scale` 是倍率，除以它，19 就是 19。0 表示取不到（按 16 算）。
+pub fn baseFontSize(id: Engine?) -> float {
+  if !isOpen(id) { return 0.0 }
+  return quire_base_font_size(id)
 }
 
 /// The first font that exists, out of the ones a platform has.
@@ -761,7 +770,7 @@ pub fn title(id: Engine?) -> string = eb_plain_title(id)
 pub let expectedAbi = 4
 
 /// What the linked library reports: the ABI it was compiled for, and the
-/// library's own version string ("ebook-abi 0.7.0").
+/// library's own version string ("ebook-abi 0.7.1").
 pub fn abiVersion() -> int = int(eb_plain_abi_version())
 pub fn version() -> string = eb_plain_version()
 

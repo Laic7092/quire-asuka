@@ -40,6 +40,10 @@ test "打开标点挤压，行就断在别处" {
 
 test "三个开关一位两位地装进一个整数" {
   let library = Library()
+  // 默认是开；这个测试只看位怎么装，从全 0 起。
+  library.ruleTrim = 0
+  library.ruleHang = 0
+  library.ruleSpace = 0
   expect(library.textRules() == 0)
   library.ruleTrim = 1
   expect(library.textRules() == 1)
@@ -50,4 +54,11 @@ test "三个开关一位两位地装进一个整数" {
   // 任一项「关」都写 2，不是 0：0 是「跟随原书」，读法不一样。
   library.ruleTrim = 2
   expect(library.textRules() & 3 == 2)
+}
+
+test "设置里的字号按这本书的基准换算" {
+  // TXT 的正文基准是 18px：设置 19 就是 19px，不是 18。EPUB 的基准来自
+  // CSS（常见 16），同一个设置也该是 19px。
+  let id = engine.open("samples/朱自清·散文選.txt")
+  expect(engine.baseFontSize(id) == 18.0)
 }

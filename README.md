@@ -95,7 +95,7 @@ BookPage（原生位图视图）
 
 - 阅读页是应用的根层覆盖视图，不是系统 sheet；纸张覆盖状态栏区域。
 
-引擎按 ebook-engine **0.7.0** 的 C ABI 构建（`[c.prebuilt]` 的库里要有
+引擎按 ebook-engine **0.7.1** 的 C ABI 构建（`[c.prebuilt]` 的库里要有
 `eb_plain_metadata` / `eb_plain_selection_*` / `eb_plain_locator_*` /
 `eb_plain_new_book` / `eb_plain_scroll_index_*`，以及 postcard 面的
 `eb_request`）。0.4.0 把句柄改成了不透明
@@ -186,7 +186,7 @@ postcard 请求，并把答案拆成 Asuka 能一个字段一个字段读的句�
 ## 开发
 
 ```sh
-# 首次：下载内嵌字体（8 MB 的 WOFF，不入库）
+# 首次：下载内嵌字体（两份 WOFF，约 14 MB，不入库）
 .github/scripts/fetch-font.sh
 
 asuka check
@@ -209,7 +209,7 @@ legado-engine 负责在线书源的规则、JavaScript、cookie 与变量。
 .github/scripts/fetch-legado.sh linux-x64
 
 # 固定版本
-ENGINE_VERSION=v0.6.0 .github/scripts/fetch-engine.sh linux-x64
+ENGINE_VERSION=v0.7.1 .github/scripts/fetch-engine.sh linux-x64
 LEGADO_VERSION=v0.4.1 .github/scripts/fetch-legado.sh linux-x64
 ```
 
@@ -220,7 +220,7 @@ ebook-engine 的下载会校验 Release 中的 `SHA256SUMS`。需要从源码构
 .github/scripts/build-legado.sh linux-x64 ../legado-engine
 ```
 
-CI 通过 `ENGINE_VERSION` / `LEGADO_VERSION` 选择版本，现在钉在 `v0.6.0` / `v0.4.1`：
+CI 通过 `ENGINE_VERSION` / `LEGADO_VERSION` 选择版本，现在钉在 `v0.7.1` / `v0.4.1`：
 这本书的应用按 ebook-engine 的 C ABI 写（稳定位置、流式章节、高度索引、全文搜索），
 legado-engine 则提供 `legado_open` / `legado_search` / `legado_info` / `legado_toc` / `legado_content`
 这几个调用，0.3.0 又加了 `legado_download`（书源的文件，原样落盘）和 `legado_eval`
@@ -276,7 +276,7 @@ profile = "Quire Distribution"
 | `tests` | `mac_mini_m2`（Xcode 26.6） | 获取 `macos-arm64` 的两个引擎，运行 `asuka check`、`asuka test`、`asuka test lib` |
 | `ios-ipa` | 同上 | 获取 `ios-arm64` 的两个引擎，构建未签名设备 IPA，`dist/*-unsigned.ipa` 作为 build 的 artifact 下载 |
 
-接入步骤：在 Codemagic 里添加本仓库，它会读到 `codemagic.yaml`；自动构建还需在应用的 Webhooks 设置里建一个 webhook。只有 `.md` 改动的提交由 `when.changeset` 跳过。固定 Xcode 版本改 `definitions` 里的 `xcode`，固定引擎版本把 `ENGINE_VERSION` 写成 tag（如 `v0.6.0`）。
+接入步骤：在 Codemagic 里添加本仓库，它会读到 `codemagic.yaml`；自动构建还需在应用的 Webhooks 设置里建一个 webhook。只有 `.md` 改动的提交由 `when.changeset` 跳过。固定 Xcode 版本改 `definitions` 里的 `xcode`，固定引擎版本把 `ENGINE_VERSION` 写成 tag（如 `v0.7.1`）。
 
 安装方式：
 
@@ -295,6 +295,6 @@ asuka test lib
 
 ## 字体
 
-内嵌字体为 Noto Serif SC Regular，采用 SIL Open Font License 1.1，许可证见 `fonts/OFL.txt`。字体以 WOFF 形式提供，由 ebook-engine 直接读取。
+内嵌字体有两份：Noto Serif SC Regular（正文）和 Noto Sans SC Regular（设置里「黑体」的后备），均采用 SIL Open Font License 1.1，许可证见 `fonts/OFL.txt`。字体以 WOFF 形式提供，由 ebook-engine 直接读取。
 
-WOFF 本身不入库：它由 `.github/scripts/fetch-font.sh` 从固定版本的 CDN 直接下载，并校验哈希，细节见 `fonts/README.md`。
+WOFF 本身不入库：它们由 `.github/scripts/fetch-font.sh` 从固定版本的 CDN 直接下载，并校验哈希，细节见 `fonts/README.md`。

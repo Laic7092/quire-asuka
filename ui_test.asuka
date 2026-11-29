@@ -69,7 +69,7 @@ test "a book opens as a page the engine laid out" {
   // turn and the way back are taps on the page, so the only thing over it is
   // where the reader is.
   app.expect("BookPage")
-  app.expect("1 / 4")
+  app.expect("1 / 5")
 }
 
 test "a book scrolls, and switches back to pages" {
@@ -77,7 +77,7 @@ test "a book scrolls, and switches back to pages" {
   let app = mount(Harness(), provide: lib)
   app.tap("散文選")
   await app.idle()
-  app.expect("1 / 4")
+  app.expect("1 / 5")
 
   // 滚动: the whole book is one column of tiles, not a page turn, and no
   // chapter-by-chapter button interrupts it.
@@ -101,7 +101,7 @@ test "a book scrolls, and switches back to pages" {
   // And back: the page is laid out again, at the same chapter.
   lib.mode = "page"
   await app.idle()
-  app.expect("1 / 4")
+  app.expect("1 / 5")
   lib.mode = "page"
 }
 
@@ -266,18 +266,23 @@ fn firstPixel(path: string) -> [int] {
 
 test "the type and the paper are laid out again, into a new page file" {
   let lib = Library()
+  // 这三项现在默认开；测试自己定下来，免得开发机的旧设置改了页名。
+  lib.ruleTrim = 1
+  lib.ruleHang = 1
+  lib.ruleSpace = 1
   let app = mount(Harness(), provide: lib)
   app.tap("散文選")
   await app.idle()
-  // The default: 19 points, 160% line, 100% margins, no letter spacing.
-  let before = pagesMatching("s190-l16-m0-k0-w0-a0-r0-p0-paper")
+  // The default: 19 points (absolute), 160% line, 100% margins, no letter
+  // spacing, and the three Chinese text rules on (r21).
+  let before = pagesMatching("s190-l16-m0-k0-w0-a0-r21-p0-fserif-paper")
   expect(!before.isEmpty())
 
   // A different size is a different page: it can't be the file the native
   // view already shows, or the change would wait for a page turn.
   lib.size = 24
   await app.idle()
-  let after = pagesMatching("s240-l16-m0-k0-w0-a0-r0-p0-paper")
+  let after = pagesMatching("s240-l16-m0-k0-w0-a0-r21-p0-fserif-paper")
   expect(!after.isEmpty())
   expect(before[0] != after[0])
   // The tests share the development store: put it back as it was found.
@@ -286,10 +291,13 @@ test "the type and the paper are laid out again, into a new page file" {
 
 test "a page is drawn in the paper and the ink of its theme" {
   let lib = Library()
+  lib.ruleTrim = 1
+  lib.ruleHang = 1
+  lib.ruleSpace = 1
   let app = mount(Harness(), provide: lib)
   app.tap("散文選")
   await app.idle()
-  let paper = pagesMatching("s190-l16-m0-k0-w0-a0-r0-p0-paper")
+  let paper = pagesMatching("s190-l16-m0-k0-w0-a0-r21-p0-fserif-paper")
   expect(!paper.isEmpty())
   // 纸白: #fbfaf7, the background the engine fills the page with.
   let white = firstPixel(paper[paper.count() - 1])
@@ -300,7 +308,7 @@ test "a page is drawn in the paper and the ink of its theme" {
 
   lib.theme = "night"
   await app.idle()
-  let night = pagesMatching("s190-l16-m0-k0-w0-a0-r0-p0-night")
+  let night = pagesMatching("s190-l16-m0-k0-w0-a0-r21-p0-fserif-night")
   expect(!night.isEmpty())
   // 夜间: #16161a behind text drawn in #d8d6cf — not the light page with the
   // surroundings turned dark.
@@ -318,8 +326,8 @@ test "the page cache goes when it outgrows its budget, and takes no other file" 
   let dir = fs.join([fs.appDir(), "pages"])
   try? fs.mkdirAll(dir)
   let keep = fs.join([dir, "keep-me.txt"])
-  let page = fs.join([dir, "测试书-0-scroll-0-512-390-v844-l24r24-20-s190-l16-m0-k0-w0-a0-r0-p0-paper.eqp"])
-  let part = fs.join([dir, "测试书-0-scroll-0-512-390-v844-l24r24-20-s190-l16-m0-k0-w0-a0-r0-p0-paper.eqp.part"])
+  let page = fs.join([dir, "测试书-0-scroll-0-512-390-v844-l24r24-20-s190-l16-m0-k0-w0-a0-r21-p0-fserif-paper.eqp"])
+  let part = fs.join([dir, "测试书-0-scroll-0-512-390-v844-l24r24-20-s190-l16-m0-k0-w0-a0-r21-p0-fserif-paper.eqp.part"])
   try? fs.writeText(keep, text: "not a page")
   try? fs.writeText(page, text: "EQP1, pretended")
   // A run that died mid-write leaves one of these: the engine renames into
@@ -1206,7 +1214,7 @@ test "the reader searches the book and goes to the word it found" {
   let app = mount(Harness(), provide: library)
   app.tap("散文選")
   await app.idle()
-  app.expect("1 / 4")
+  app.expect("1 / 5")
 
   // 书内搜索开在阅读页上：一个词，一段前后文，点击就跳过去。
   app.tap("搜索")

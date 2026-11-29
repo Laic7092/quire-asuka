@@ -1,6 +1,6 @@
 // The book engine's C ABI, shaped for Asuka.
 //
-// ebook-engine 0.6.0's scalar surface takes an opaque `EbEngine *` and, for
+// ebook-engine 0.7.1's scalar surface takes an opaque `EbEngine *` and, for
 // layout, a `const EbLayoutOptions *`; a selection is an `EbSelection *` whose
 // rectangles and text only the library can read. Asuka's `extern` passes
 // structs by value and can't read memory behind a `Pointer`, so this file is
@@ -12,15 +12,18 @@
 //   * full-text search (`Request::Search`) is on the postcard face only, so
 //     the request's few bytes are written here and the answer is kept as a
 //     handle whose hits come back one field at a time (see `quire_search`);
+//   * so is the body font size (`Request::BaseFontSize`), which turns the
+//     reader's point size into the engine's scale (see `quire_base_font_size`);
 //   * `quire_cstr` turns a `const char *` field of a by-value struct back into
 //     a string (the pointer stays the library's, valid until the book closes);
 //   * both release functions have the signature Asuka's `extern type` wants
 //     (one pointer, no result).
 //
-// `ebook_abi.h` beside this file is the 0.6.0 header: the library for the host
-// is in `lib/<target>/`, and both are the same release. The ABI is still
-// version 3: 0.6.0's Chinese typography (profiles, line/page DP, orphan
-// repair) is chosen by the book's own `lang`, not by a new call.
+// `ebook_abi.h` beside this file is the 0.7.1 header (ABI 4): the library for
+// the host is in `lib/<target>/`, and both are the same release. An ABI 3
+// library is still served through the legacy layout struct below: its Chinese
+// typography has no text-policy fields, so the reader's choices are ignored
+// and the app's startup check says the ABI doesn't match.
 
 #include <stdatomic.h>
 #include <stdint.h>
@@ -565,6 +568,29 @@ QuireFind *quire_search(EbEngine *engine, const char *query, uint32_t limit) {
     QuireFind *find = decode_find(response, response_len);
     eb_free(response, response_len);
     return find;
+}
+
+// 这本书正文的基准字号（px）。设置里的字号是绝对值：引擎的 `font_scale`
+// 是倍率，宿主除以这个基准，19 就是 19。取不到时回 0，宿主按 16 算。
+//
+// `Request::BaseFontSize` 只在 postcard 面上（标量面没有这个调用）：
+// tag 15，无载荷；`Response::Number(f32)` 是 tag 16 加 4 字节小端。
+float quire_base_font_size(EbEngine *engine) {
+    if (engine == NULL) {
+        return 0.0f;
+    }
+    const uint8_t request = 15;
+    size_t response_len = 0;
+    uint8_t *response = eb_request(engine, &request, 1, &response_len);
+    if (response == NULL) {
+        return 0.0f;
+    }
+    float value = 0.0f;
+    if (response_len == 5 && response[0] == 16) {
+        memcpy(&value, response + 1, sizeof(value));
+    }
+    eb_free(response, response_len);
+    return value;
 }
 
 static const QuireFindHit *find_hit(const QuireFind *find, uint32_t index) {

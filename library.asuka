@@ -164,6 +164,9 @@ pub store Library {
   /// 记号（墓碑），同步时不会从另一台设备上回来。
   pub state notes: [lib.Note] = store.read("notes", [])
   pub state theme: string = store.read("reader.theme", "paper")
+  /// 正文字体："serif" 是应用带的宋体；"sans" 先找平台的苹方/黑体，
+  /// 找不到用应用带的 Noto Sans，仍不行才退回宋体。
+  pub state face: string = store.read("reader.face", "serif")
   pub state size: float = store.read("reader.size", 19.0)
   /// 行距，一行的字号的倍数。
   pub state line: float = store.read("reader.line", 1.6)
@@ -179,10 +182,15 @@ pub store Library {
   /// 中文排版的三个政策：0 跟随原书、1 开、2 关。
   ///
   /// 挤压是成对标点各收半宽，悬挂是行末标点探出版心，间距是中西文之间那道
-  /// 1/4 em 的气口。TXT 书没有 CSS，不打开这三项就一个都不会生效。
-  pub state ruleTrim: int = store.read("reader.ruleTrim", 0)
-  pub state ruleHang: int = store.read("reader.ruleHang", 0)
-  pub state ruleSpace: int = store.read("reader.ruleSpace", 0)
+  /// 1/4 em 的气口。默认开：TXT 书没有 CSS，跟随原书就等于全关；EPUB 里
+  /// 没写这几条的也是多数，默认开才像一本中文书。想按原书来的，设置里
+  /// 仍可逐项选「跟随」。
+  pub state ruleTrim: int = store.read("reader.ruleTrim", 1)
+  pub state ruleHang: int = store.read("reader.ruleHang", 1)
+  pub state ruleSpace: int = store.read("reader.ruleSpace", 1)
+  /// 旧安装的上面三项都是 0（当时的默认）。改默认值之后迁移一次，别让
+  /// 升级上来的人还停在「全关」。
+  pub state rulesDefaulted: bool = store.read("reader.rules.defaulted", false)
   /// 版式档案：0 跟随本书（按书的语言）、1 通用、2 简体中文。
   pub state profile: int = store.read("reader.profile", 0)
   /// 对齐：0 保留原书、1 起始、2 居中、3 末尾、4 两端。
@@ -262,6 +270,7 @@ pub store Library {
   effect { store.write("notes", notes) }
   effect { store.write("shelf.seeded", seeded) }
   effect { store.write("reader.theme", theme) }
+  effect { store.write("reader.face", face) }
   effect { store.write("reader.size", size) }
   effect { store.write("reader.line", line) }
   effect { store.write("reader.marginDelta", margins) }
@@ -270,6 +279,7 @@ pub store Library {
   effect { store.write("reader.ruleTrim", ruleTrim) }
   effect { store.write("reader.ruleHang", ruleHang) }
   effect { store.write("reader.ruleSpace", ruleSpace) }
+  effect { store.write("reader.rules.defaulted", rulesDefaulted) }
   effect { store.write("reader.profile", profile) }
   effect { store.write("reader.align", align) }
   effect { store.write("reader.mode", mode) }
@@ -347,6 +357,21 @@ pub store Library {
       shelf[at] = row
       keep()
     }
+  }
+
+  /// 旧安装的三项排版政策都是 0（跟随原书）。TXT 没有 CSS，跟随就是
+  /// 全关；默认改成开后，把还停在 0 的挪到 1。动过这一节的人（任一项
+  /// 不是 0）不碰：他选的就是他要的。
+  pub fn migrateRules() {
+    if rulesDefaulted { return }
+    if ruleTrim != 0 || ruleHang != 0 || ruleSpace != 0 {
+      rulesDefaulted = true
+      return
+    }
+    ruleTrim = 1
+    ruleHang = 1
+    ruleSpace = 1
+    rulesDefaulted = true
   }
 
   /// Rewrites rows written before paths were kept relative: an absolute path

@@ -19,8 +19,18 @@ import ./localbook
 import ./remote
 import ./sources
 
-/// Points the engine lays out at, before the reader's own size multiplies it.
-let baseSize = 19.0
+/// A book with no text yet (an online book before its first chapter) has no
+/// body size to ask for: 16 is the engine's own fallback.
+let fallbackBaseSize = 16.0
+
+/// 设置里的字号是绝对值（px）；引擎的 `font_scale` 是书自己基准字号的
+/// 倍率。EPUB 的基准来自 CSS（常是 16），TXT 是 18——不除这一下，设置里
+/// 的 19 在 EPUB 里只有 16px。
+fn fontScaleFor(id: engine.Engine?, size: float) -> float {
+  let base = engine.baseFontSize(id)
+  let divisor = if base > 0.0 { base } else { fallbackBaseSize }
+  return size / divisor
+}
 
 /// 在线书一次装进引擎的章数。引擎的书是流式的（章节只能往后加），所以窗口
 /// 是「从 base 起的这一批章」；读者走到窗口边上就换一窗——引擎和字体都还在，
@@ -58,10 +68,19 @@ var scrollAt = 0.0
 /// glyphs). SIL Open Font License; see fonts/OFL.txt.
 let bundledFace = embed.bytes("fonts/NotoSerifSC-Regular.woff")
 
+/// The 黑体 the app ships, for when the platform won't give a file: iOS's
+/// PingFang can live only in the dyld cache, and a reader asking for a black
+/// face should still get one. Same licence, same kind of file.
+let bundledSans = embed.bytes("fonts/NotoSansSC-Regular.woff")
+
 /// The families to ask the platform for, in order. iOS's font files aren't
 /// where a reader would guess (and some live in the dyld cache), so the
 /// platform's own font layer gives the path.
 let fontFamilies = ["Songti SC", "PingFang SC", "Hiragino Sans GB", "Songti TC", "Noto Serif CJK SC"]
+
+/// The faces a reader asking for 黑体 gets, in order. On iOS that's PingFang;
+/// Android's FontFiles maps it to Noto Sans CJK; Windows to YaHei.
+let sansFamilies = ["PingFang SC", "Hiragino Sans GB", "Heiti SC", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei"]
 
 /// The file list to try when the platform can't name one.
 fn fontCandidates() -> [string] {
@@ -87,6 +106,33 @@ fn fontCandidates() -> [string] {
   ]
 }
 
+/// 黑体的文件：苹方在 iOS 的 LanguageSupport 里，Android 是 Noto Sans CJK。
+fn sansCandidates() -> [string] {
+  if @platform == .iOS || @platform == .macOS {
+    return [
+      "/System/Library/Fonts/LanguageSupport/PingFang.ttc",
+      "/System/Library/Fonts/PingFang.ttc",
+      "/System/Library/Fonts/Supplemental/PingFang.ttc",
+      "/System/Library/Fonts/LanguageSupport/Hiragino Sans GB.ttc",
+      "/System/Library/Fonts/Supplemental/STHeiti Medium.ttc",
+    ]
+  }
+  if @platform == .windows {
+    return [
+      "C:/Windows/Fonts/msyh.ttc",
+      "C:/Windows/Fonts/msyh.ttf",
+      "C:/Windows/Fonts/segoeui.ttf",
+    ]
+  }
+  return [
+    "/system/fonts/NotoSansCJK-Regular.ttc",
+    "/system/fonts/DroidSansFallback.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+  ]
+}
+
 /// The file the engine reads: the import's, or one written from the text the
 /// shelf kept. A row's path is resolved against the app's directory before it
 /// gets here; the fallback is a book whose row lost its file name.
@@ -108,6 +154,25 @@ async fn bookFileOf(book: lib.Book) throws -> string {
   return path
 }
 
+/// Whatever the system's font directory has, the faces named first. `any`
+/// allows the first file as a last resort; a face that must have Chinese
+/// (黑体) leaves it off, so it can fall back to the bundled serif instead of
+/// a symbol or Latin-only face.
+fn walkSystemFonts(keys: [string], any: bool = true) -> string {
+  for dir in ["/System/Library/Fonts", "/System/Library/Fonts/Supplemental", "/System/Library/Fonts/LanguageSupport", "/System/Library/Fonts/Core"] {
+    if let entries = try? fs.walk(dir) {
+      let fonts = entries.filter(e => !e.isDir && (e.name.lower().hasSuffix(".ttc") || e.name.lower().hasSuffix(".ttf")))
+      for key in keys {
+        for entry in fonts {
+          if entry.name.lower().contains(key) { return entry.path }
+        }
+      }
+      if any, let first = fonts.first() { return first.path }
+    }
+  }
+  return ""
+}
+
 /// The font the engine measures with: the platform's, by family name; else
 /// a file at one of the usual paths.
 fn fontFile() -> string {
@@ -124,18 +189,24 @@ fn fontFile() -> string {
   }
   // Nothing named: whatever the system's font directory has. The Chinese
   // faces by name first, since that's what the text is.
-  for dir in ["/System/Library/Fonts", "/System/Library/Fonts/Supplemental", "/System/Library/Fonts/LanguageSupport", "/System/Library/Fonts/Core"] {
-    if let entries = try? fs.walk(dir) {
-      let fonts = entries.filter(e => !e.isDir && (e.name.lower().hasSuffix(".ttc") || e.name.lower().hasSuffix(".ttf")))
-      for key in ["song", "ping", "hiragino", "heiti", "kai", "noto", "wqy", "droid"] {
-        for entry in fonts {
-          if entry.name.lower().contains(key) { return entry.path }
-        }
+  return walkSystemFonts(["song", "ping", "hiragino", "heiti", "kai", "noto", "wqy", "droid"])
+}
+
+/// The sans face: PingFang first on Apple's platforms, then whatever the
+/// platform's font layer calls a black face, then the usual files.
+fn fontFileSans() -> string {
+  let files = try? bookpage.FontFiles()
+  if let files = files {
+    for family in sansFamilies {
+      if let found = try? files.path(family: family) {
+        if !found.isEmpty() { return found }
       }
-      if let first = fonts.first() { return first.path }
     }
   }
-  return ""
+  for path in sansCandidates() {
+    if fs.exists(path) { return path }
+  }
+  return walkSystemFonts(["ping", "hiragino", "heiti", "yahei", "noto", "droid", "wqy"], any: false)
 }
 
 /// A page's side margin in points: the default proportion (7.5% of the page,
@@ -280,6 +351,8 @@ component Reader(book: lib.Book) {
   state error = ""
   state warning = ""
   state fontName = ""
+  /// The face the engine was opened with: changing it takes a new engine.
+  state mountedFace = ""
   state opened = false
   /// 出错后的「重试」：重开一次书（reopenTick 让排版 task 再跑一遍），
   /// 或者重试换那个没打开的窗口。
@@ -522,7 +595,7 @@ component Reader(book: lib.Book) {
     let pagesNow = engine.layout(
       engineId, spine, frame.width, frame.height,
       pageMargins,
-      library.size / baseSize, library.line, library.letter * library.size, library.word * library.size,
+      fontScaleFor(engineId, library.size), library.line, library.letter * library.size, library.word * library.size,
       align: library.align, rules: library.textRules(), profile: library.profile,
     )
     if pagesNow <= 0 { return }
@@ -727,7 +800,7 @@ component Reader(book: lib.Book) {
     let targetChapter = startChapter
     let targetWithin = startWithin
     let tile = scrollTileHeight()
-    let fontScale = library.size / baseSize
+    let fontScale = fontScaleFor(engineId, library.size)
     let margins = engine.Margins(top: 0, right: pageMargins.right, bottom: 0, left: pageMargins.left)
     let count = engine.beginScroll(
       engineId, frame.width, frame.height, margins,
@@ -826,6 +899,15 @@ component Reader(book: lib.Book) {
     scrollTo(y)
   }
 
+  /// A place in a chapter as a flow y. A place at the chapter's very top gets
+  /// a hair of room: the engine names the chapter that contains y, and at the
+  /// exact boundary that is still the one before, so a jump to chapter 4
+  /// would be saved as the end of chapter 3.
+  fn chapterY(ch: engine.FlowChapter, within: float) -> float {
+    let offset = within * ch.height
+    return ch.top + (if offset < 1.0 { 1.0 } else { offset })
+  }
+
   /// Puts the Scroll at a place in a chapter — a table of contents row, a
   /// bookmark, the saved reading position — and remembers it as the anchor.
   /// The chapter's top is an estimate until its neighbours have been laid out,
@@ -839,7 +921,7 @@ component Reader(book: lib.Book) {
     if at > 1 { at = 1 }
     anchorChapter = chapter
     anchorWithin = at
-    scrollTo(scrollTopPad + ch.top + at * ch.height)
+    scrollTo(scrollTopPad + chapterY(ch, at))
   }
 
   /// After the bands around the anchor have been laid out, its chapter's top is
@@ -852,7 +934,7 @@ component Reader(book: lib.Book) {
     anchorChapter = -1
     let ch = engine.flowChapter(engineId, chapter)
     if !ch.ok || ch.height <= 0 { return }
-    scrollTo(scrollTopPad + ch.top + within * ch.height)
+    scrollTo(scrollTopPad + chapterY(ch, within))
   }
 
   /// The flow's height as the engine measures it now. Chapters are measured as
@@ -1375,7 +1457,8 @@ component Reader(book: lib.Book) {
     let rules = library.textRules()
     let align = library.align
     let profile = library.profile
-    return "s{size}-l{line}-m{margin}-k{letter}-w{word}-a{align}-r{rules}-p{profile}"
+    // 字体也在里面：换字体是另一批字、另一批页。
+    return "s{size}-l{line}-m{margin}-k{letter}-w{word}-a{align}-r{rules}-p{profile}-f{library.face}"
   }
 
   /// The paper a page was drawn on, as its file name says it: the same lines on
@@ -1530,8 +1613,23 @@ component Reader(book: lib.Book) {
     if spine < 0 { spine = 0 }
   }
 
-  /// 字体：应用的衬线字体先试，平台的不行再找一个文件。
+  /// 字体：读者选的先试。黑体先找平台的苹方/Noto Sans，找不到用应用
+  /// 带的那份，再不行才退回宋体。引擎一套字体装一次，换字体由
+  /// openBook 重开引擎。
   fn mountFace(id: engine.Engine?) {
+    warning = ""
+    if library.face == "sans" {
+      let font = fontFileSans()
+      if !font.isEmpty() && engine.registerFont(id, path: font) {
+        fontName = lib.fileName(font)
+        return
+      }
+      if engine.registerFontBytes(id, data: bundledSans) {
+        fontName = "Noto Sans SC"
+        return
+      }
+      warning = "这台设备上找不到黑体，正文仍用宋体"
+    }
     if engine.registerFontBytes(id, data: bundledFace) {
       fontName = "Noto Serif SC"
     } else {
@@ -1603,7 +1701,17 @@ component Reader(book: lib.Book) {
 
   /// Opens the engine once, and the font it measures with.
   async fn openBook() throws {
-    if opened { return }
+    if opened {
+      if mountedFace == library.face { return }
+      // The engine keeps the faces it was given, so a new one is a new
+      // engine, opened at the place the reader is.
+      if library.mode == "scroll" { savePlace() }
+      engineId = none
+      opened = false
+      mountedFace = ""
+      reopenTick += 1
+      return
+    }
     opened = true
     var id: engine.Engine? = none
     if online {
@@ -1644,6 +1752,7 @@ component Reader(book: lib.Book) {
       countedTo = now
     }
     mountFace(id)
+    mountedFace = library.face
     var firstChapter = saved.chapter
     if firstChapter < 0 { firstChapter = 0 }
     if windowed {
@@ -1670,7 +1779,7 @@ component Reader(book: lib.Book) {
   // One pass for every change: the chapter, the page, the view's size, the
   // size of the type, the paper, the reading mode. The engine's layout is
   // idempotent, so this is only as expensive as the page it produces.
-  task("{spine}:{page}:{frame.width}:{frame.height}:{library.size}:{library.line}:{library.margins}:{library.letter}:{library.word}:{library.theme}:{library.mode}:{chapterRev}:{reopenTick}") {
+  task("{spine}:{page}:{frame.width}:{frame.height}:{library.size}:{library.line}:{library.margins}:{library.letter}:{library.word}:{library.theme}:{library.face}:{library.mode}:{chapterRev}:{reopenTick}") {
     if frame.width <= 32 { return }
     // A new paper is another picture of the column the reader is in, not
     // another layout: the band task follows the new tag by itself and the
