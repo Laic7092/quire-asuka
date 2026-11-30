@@ -220,14 +220,22 @@ struct PageMark {
 /// plus everything that went into its pixels (the type, the margins, the paper,
 /// the scale). A band is only the same picture at the very same name.
 ///
+/// `column` is the flow's total height. A y names a *place* in the column, and
+/// the column's places move when a chapter above them is laid out — the same y
+/// then holds different text. So the total is part of the name: a window drawn
+/// against another column is another file, never a cache hit on old content.
+///
 /// The phase is the last letter: `-t` is the band with its pictures left out
 /// (drawn in a few milliseconds, shown while the real ones decode), `-f` is the
 /// band. They are two files because the view is keyed by the band, and a new
 /// path on the same key swaps the picture instead of rebuilding the view.
-fn slicePath(book: string, y: float, height: float, width: float, viewHeight: float, insetLeft: float, insetRight: float, scale: float, tag: string, phase: string) -> string {
+///
+/// `y` and `height` stay the first two numbers after `scroll`: the tests that
+/// read a band off disk take them from there.
+fn slicePath(book: string, column: float, y: float, height: float, width: float, viewHeight: float, insetLeft: float, insetRight: float, scale: float, tag: string, phase: string) -> string {
   return fs.join([
     pagesDir(),
-    "{book}-scroll-{y.int()}-{height.int()}-{width.int()}-v{viewHeight.int()}-l{insetLeft.int()}r{insetRight.int()}-{(scale * 10).int()}-{tag}{phase}.eqp",
+    "{book}-scroll-{y.int()}-{height.int()}-{width.int()}-v{viewHeight.int()}-l{insetLeft.int()}r{insetRight.int()}-c{column.int()}-{(scale * 10).int()}-{tag}{phase}.eqp",
   ])
 }
 
@@ -314,6 +322,9 @@ component Reader(book: lib.Book) {
   /// a bookmark, a saved place. A jump inside the same tile bucket changes
   /// nothing else, and the window there has to be built.
   state passTick = 0
+  /// The hand has been still for a moment. While it moves, a band is drawn
+  /// without its pictures: a fling throws the decode away before it lands.
+  state settled = false
   /// The column as it was last laid out: the type, the margins and the view's
   /// size — never the paper. A new paper is another picture of the same
   /// column, so it must not lay the column out again.
@@ -1220,10 +1231,12 @@ component Reader(book: lib.Book) {
     let ink = lib.rgbaOf(palette.ink)
     let paper = lib.rgbaOf(palette.paper)
     let tag = fileTag()
+    let column = scrollHeight
+    let still = settled
 
     fn fileOf(at: float, tall: float, phase: string) -> string {
       return slicePath(
-        book: bookId, y: at, height: tall,
+        book: bookId, column: column, y: at, height: tall,
         width: frame.width, viewHeight: viewHeight,
         insetLeft: left, insetRight: right,
         scale: scaleNow, tag: tag, phase: phase,
@@ -1295,27 +1308,31 @@ component Reader(book: lib.Book) {
       announceReady()
     }
 
-    // Second pass: the pictures. The full version replaces the band's text
-    // version in place — the view is keyed by the band, so only the picture
-    // swaps, and there is no moment in between with paper on it.
-    for i in order {
-      let tile = next[i]
-      let full = fileOf(tile.y, tile.height, "-f")
-      if fs.exists(full) { continue }
-      engine.cancelBand(id)
-      let rc = await engine.renderBand(
-        id: id, y: tile.y, height: tile.height, scale: scaleNow,
-        ink: ink, paper: paper, bold: false, skipImages: false, path: full,
-      )
-      if tag != fileTag() { return }
-      if rc != 0 { continue }
-      // The text version has done its job; keeping it would double every band
-      // on disk for a picture nothing shows any more.
-      let text = fileOf(tile.y, tile.height, "-t")
-      if fs.exists(text) { try? fs.remove(text) }
-      next[i] = ScrollTile(key: tile.key, y: tile.y, top: tile.top, height: tile.height, path: full)
-      tiles = next
-      announceReady()
+    // Second pass: the pictures, and only once the hand has stopped. The full
+    // version replaces the band's text version in place — the view is keyed by
+    // the band, so only the picture swaps, and there is no moment in between
+    // with paper on it. A pass that follows a finger crossing a tile would have
+    // its decode cancelled by the next crossing, so it waits for `settled`.
+    if still {
+      for i in order {
+        let tile = next[i]
+        let full = fileOf(tile.y, tile.height, "-f")
+        if fs.exists(full) { continue }
+        engine.cancelBand(id)
+        let rc = await engine.renderBand(
+          id: id, y: tile.y, height: tile.height, scale: scaleNow,
+          ink: ink, paper: paper, bold: false, skipImages: false, path: full,
+        )
+        if tag != fileTag() { return }
+        if rc != 0 { continue }
+        // The text version has done its job; keeping it would double every band
+        // on disk for a picture nothing shows any more.
+        let text = fileOf(tile.y, tile.height, "-t")
+        if fs.exists(text) { try? fs.remove(text) }
+        next[i] = ScrollTile(key: tile.key, y: tile.y, top: tile.top, height: tile.height, path: full)
+        tiles = next
+        announceReady()
+      }
     }
 
     // Laying these bands out measured the chapters they touch: the column's
@@ -1325,6 +1342,15 @@ component Reader(book: lib.Book) {
     // changes this task's key, so the bands it renamed are built again.
     refreshColumn()
     settleAnchor()
+  }
+
+  // 手停下来了：同一个窗户安静这么久，就把这一窗缺的图补上。滚动每跨过一块
+  // 就重启它，所以滑行途中它什么也不做 —— 那时画的图，下一块就把它丢了。
+  task("{windowBucket}:{columnReady}:{fileTag()}") {
+    if library.mode != "scroll" || !columnReady || scrollHeight <= 0 { return }
+    await sleep(120ms)
+    settled = true
+    passTick += 1
   }
 
   // 读者在哪一章、章内几分之几、全书几分之几：跟着滚动的每一块跑一次，不在
@@ -1989,6 +2015,8 @@ component Reader(book: lib.Book) {
             let bucket = windowBucketOf(y)
             if bucket != windowBucket {
               windowBucket = bucket
+              // 手还在动：这趟只画字。停下 120ms 后 `settled` 那一趟补图。
+              if settled { settled = false }
               // Once a band, not once a frame: a session is measured in
               // minutes, and this is the first write that rebuilds anything.
               touch()
