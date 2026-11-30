@@ -28,16 +28,6 @@ function css(i) {
   return `rgba(${(c >>> 24) & 0xff}, ${(c >>> 16) & 0xff}, ${(c >>> 8) & 0xff}, ${(c & 0xff) / 255})`;
 }
 
-export function makeFontFiles() {
-  return {
-    /// The web has no font files to name: the reader registers the face it
-    /// embeds, and the engine measures with that.
-    path(family) {
-      return "";
-    },
-  };
-}
-
 export function makeBookPage(events) {
   const canvas = document.createElement("canvas");
   canvas.style.cssText =

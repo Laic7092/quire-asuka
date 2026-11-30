@@ -14,16 +14,22 @@ pub struct Band {
   pub fn key() -> string = "{y.int()}:{height.int()}"
 }
 
-/// The bands a window needs: the viewport plus `overscan` either side, on
-/// `tile` boundaries so a small scroll keeps the bands already drawn. The first
-/// band starts at or before `content`, the last ends at or after
-/// `content + viewHeight`, and none of them leaves `0…total`.
-pub fn bands(content: float, viewHeight: float, tile: float, total: float, overscan: float) -> [Band] {
+/// The bands a window needs: the viewport, plus `before` above it and `after`
+/// below, on `tile` boundaries so a small scroll keeps the bands already drawn.
+///
+/// The two sides are separate because a reader only goes one way: a fling goes
+/// down, and the room spent above it is a band drawn that the finger has
+/// already left. A window that leans the way the reader is going is a window
+/// that is still covered when the fling stops.
+///
+/// The first band starts at or before `content - before`, the last ends at or
+/// after `content + viewHeight + after`, and none of them leaves `0…total`.
+pub fn bands(content: float, viewHeight: float, tile: float, total: float, before: float, after: float) -> [Band] {
   var out: [Band] = []
   if tile <= 0 || total <= 0 || viewHeight <= 0 { return out }
-  var top = content - overscan
+  var top = content - before
   if top < 0 { top = 0 }
-  var end = content + viewHeight + overscan
+  var end = content + viewHeight + after
   if end > total { end = total }
   var y = (top / tile).floor() * tile
   while y < end {
@@ -34,6 +40,21 @@ pub fn bands(content: float, viewHeight: float, tile: float, total: float, overs
     y += tile
   }
   return out
+}
+
+/// The room a window keeps either side of the viewport, in the direction the
+/// reader is going: `dir` is 1 down, -1 up, 0 neither. One tile of room behind
+/// (a band the reader is one flick from scrolling back to) and two ahead (the
+/// band that must be on screen when the flick ends).
+pub struct Room {
+  before: float
+  after: float
+}
+
+pub fn room(tile: float, dir: int) -> Room {
+  if dir > 0 { return Room(before: tile * 0.5, after: tile * 1.5) }
+  if dir < 0 { return Room(before: tile * 1.5, after: tile * 0.5) }
+  return Room(before: tile, after: tile)
 }
 
 /// Whether `y…y+height` is covered by the bands without a gap. A window that

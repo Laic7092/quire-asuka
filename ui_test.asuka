@@ -94,6 +94,12 @@ test "a book scrolls, and switches back to pages" {
   let bands = scrollBands()
   expect(!bands.isEmpty())
   expect(bands.any(b => b.y == 0))
+  // 停下来之后，眼前这一屏是被画满的：窗口留的余量不是给纸上留的缝。
+  var covered = 0.0
+  for band in bands.sorted(key: b => b.y) {
+    if band.y <= covered && band.y + band.height > covered { covered = band.y + band.height }
+  }
+  expect(covered >= 844)
   // And the first line of the book is on the band at the top, not blank paper.
   let top = bands.filter(b => b.y == 0)
   expect(!top.isEmpty() && darkPixels(top[0].path) > 200)
@@ -266,7 +272,8 @@ fn firstPixel(path: string) -> [int] {
 
 test "the type and the paper are laid out again, into a new page file" {
   let lib = Library()
-  // 这三项现在默认开；测试自己定下来，免得开发机的旧设置改了页名。
+  // 这几项现在默认是这些；测试自己定下来，免得开发机的旧设置改了页名。
+  lib.face = "sans"
   lib.ruleTrim = 1
   lib.ruleHang = 1
   lib.ruleSpace = 1
@@ -275,14 +282,14 @@ test "the type and the paper are laid out again, into a new page file" {
   await app.idle()
   // The default: 19 points (absolute), 160% line, 100% margins, no letter
   // spacing, and the three Chinese text rules on (r21).
-  let before = pagesMatching("s190-l16-m0-k0-w0-a0-r21-p0-fserif-paper")
+  let before = pagesMatching("s190-l16-m0-k0-w0-a0-r21-p0-fsans-paper")
   expect(!before.isEmpty())
 
   // A different size is a different page: it can't be the file the native
   // view already shows, or the change would wait for a page turn.
   lib.size = 24
   await app.idle()
-  let after = pagesMatching("s240-l16-m0-k0-w0-a0-r21-p0-fserif-paper")
+  let after = pagesMatching("s240-l16-m0-k0-w0-a0-r21-p0-fsans-paper")
   expect(!after.isEmpty())
   expect(before[0] != after[0])
   // The tests share the development store: put it back as it was found.
@@ -291,13 +298,14 @@ test "the type and the paper are laid out again, into a new page file" {
 
 test "a page is drawn in the paper and the ink of its theme" {
   let lib = Library()
+  lib.face = "sans"
   lib.ruleTrim = 1
   lib.ruleHang = 1
   lib.ruleSpace = 1
   let app = mount(Harness(), provide: lib)
   app.tap("散文選")
   await app.idle()
-  let paper = pagesMatching("s190-l16-m0-k0-w0-a0-r21-p0-fserif-paper")
+  let paper = pagesMatching("s190-l16-m0-k0-w0-a0-r21-p0-fsans-paper")
   expect(!paper.isEmpty())
   // 纸白: #fbfaf7, the background the engine fills the page with.
   let white = firstPixel(paper[paper.count() - 1])
@@ -308,7 +316,7 @@ test "a page is drawn in the paper and the ink of its theme" {
 
   lib.theme = "night"
   await app.idle()
-  let night = pagesMatching("s190-l16-m0-k0-w0-a0-r21-p0-fserif-night")
+  let night = pagesMatching("s190-l16-m0-k0-w0-a0-r21-p0-fsans-night")
   expect(!night.isEmpty())
   // 夜间: #16161a behind text drawn in #d8d6cf — not the light page with the
   // surroundings turned dark.
@@ -326,8 +334,8 @@ test "the page cache goes when it outgrows its budget, and takes no other file" 
   let dir = fs.join([fs.appDir(), "pages"])
   try? fs.mkdirAll(dir)
   let keep = fs.join([dir, "keep-me.txt"])
-  let page = fs.join([dir, "测试书-0-scroll-0-512-390-v844-l24r24-20-s190-l16-m0-k0-w0-a0-r21-p0-fserif-paper.eqp"])
-  let part = fs.join([dir, "测试书-0-scroll-0-512-390-v844-l24r24-20-s190-l16-m0-k0-w0-a0-r21-p0-fserif-paper.eqp.part"])
+  let page = fs.join([dir, "测试书-0-scroll-0-512-390-v844-l24r24-20-s190-l16-m0-k0-w0-a0-r21-p0-fsans-paper.eqp"])
+  let part = fs.join([dir, "测试书-0-scroll-0-512-390-v844-l24r24-20-s190-l16-m0-k0-w0-a0-r21-p0-fsans-paper.eqp.part"])
   try? fs.writeText(keep, text: "not a page")
   try? fs.writeText(page, text: "EQP1, pretended")
   // A run that died mid-write leaves one of these: the engine renames into
@@ -371,10 +379,19 @@ test "an unread book says so" {
 
 test "the appearance sheet changes the type and the paper" {
   let lib = Library()
+  lib.face = "sans"
   // The sheet itself: the buttons over the page have no text to tap by, so
   // the test mounts what they open.
-  let app = mount(Appearance(typeface: "Noto Serif SC"), provide: lib)
+  let app = mount(Appearance(), provide: lib)
   app.expect("阅读设置")
+  // 字体：内置的两种现在就在应用里，黑体是默认；导入的那一项只在导入过
+  // 之后才出现。
+  app.expect("内置黑体")
+  app.expect("导入字体…")
+  app.tap("宋体")
+  expect(lib.face == "serif")
+  app.tap("黑体")
+  expect(lib.face == "sans")
   app.expect("字号")
   app.expect("纸色")
   app.expect("行距")
@@ -396,7 +413,7 @@ test "the appearance sheet changes the type and the paper" {
 test "the appearance sheet's sliders are where the settings are" {
   let lib = Library()
   lib.size = 22
-  let app = mount(Appearance(typeface: ""), provide: lib)
+  let app = mount(Appearance(), provide: lib)
   await app.idle()
   // What the numbers say, in the units a reader knows: points of type, a
   // multiple of the type's line, and a percentage of the default for the
@@ -594,6 +611,48 @@ test "a file that is neither text nor an EPUB is refused" {
   } catch e {
     expect(e.message == "只支持 .txt 和 .epub")
   }
+}
+
+test "an imported font becomes the reader's face, and can be taken off" {
+  // A stand-in for a font file: the app keeps what the engine is handed, and
+  // the engine is the one that says whether the bytes are a face.
+  let mine = "{fs.tempDir()}/我的字体.ttf"
+  let other = "{fs.tempDir()}/别的字体.otf"
+  try await spawn { try fs.writeText(mine, text: "a face, pretend") }
+  try await spawn { try fs.writeText(other, text: "another face, pretend") }
+  let lib = Library()
+  lib.face = "sans"
+  // What the picker handed over: the file comes into the app's own
+  // directory, named after its bytes, and the setting points at it.
+  let used = try await lib.importFont(mine)
+  expect(used == "我的字体.ttf")
+  expect(lib.face == "custom")
+  expect(lib.fontLabel == "我的字体.ttf")
+  expect(!lib.fontFile.isEmpty())
+  expect(fs.exists(lib.fontPath()))
+  let first = lib.fontFile
+  // The same bytes are the same face: importing them again keeps one file.
+  let _again = try await lib.importFont(mine)
+  expect(lib.fontFile == first)
+  // A new face replaces the old one, which isn't kept as a second copy.
+  let _swapped = try await lib.importFont(other)
+  expect(lib.fontFile != first)
+  expect(!fs.exists(fs.join([fs.appDir(), "fonts", first])))
+  expect(fs.exists(lib.fontPath()))
+  // Anything else is refused before it reaches the app's directory.
+  let text = "{fs.tempDir()}/not-a-font.txt"
+  try await spawn { try fs.writeText(text, text: "just words") }
+  do {
+    let _ = try await lib.importFont(text)
+    expect(false)
+  } catch e {
+    expect(e.message == "只支持 .ttf、.otf、.ttc、.woff 和 .woff2")
+  }
+  // Taken off: the file goes and the reader is back on the bundled 黑体.
+  try await lib.removeFont()
+  expect(lib.face == "sans")
+  expect(lib.fontFile.isEmpty())
+  expect(!fs.exists(lib.fontPath()))
 }
 
 test "long press an imported book and delete it" {

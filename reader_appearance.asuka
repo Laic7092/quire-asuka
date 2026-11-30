@@ -3,6 +3,7 @@
 // 把它换回设置自己的量。
 
 import bookpage
+import platform/dialog
 
 import ./lib
 
@@ -22,7 +23,7 @@ fn denorm(f: float, lo: float, hi: float) -> float = lo + f * (hi - lo)
 
 /// Type size, line spacing, the margins, the letter spacing, and the paper.
 /// Everything a page is laid out with, so nothing has to be guessed at.
-component Appearance(typeface: string, cacheBytes: int = 0) {
+component Appearance(cacheBytes: int = 0) {
   use library: Library
   let env = environment()
 
@@ -41,6 +42,42 @@ component Appearance(typeface: string, cacheBytes: int = 0) {
   state margins = norm(peek(library.margins), -0.1, 0.1)
   state letter = norm(peek(library.letter), -0.1, 0.1)
   state word = norm(peek(library.word), -0.2, 0.2)
+
+  /// 字体那一排：内置的两种，加上导入过的那份（导入了才有这一项）。
+  let hasCustom = !library.fontFile.isEmpty()
+  let onCustom = hasCustom && library.face == "custom"
+  let faces = if hasCustom { ["宋体", "黑体", "自定义"] } else { ["宋体", "黑体"] }
+  let fontAt = if library.face == "serif" { 0 } else if onCustom { 2 } else { 1 }
+  /// 设置页说的「现在用的这个」：跟着设置走，不是打开这张页时的快照。
+  let fontNow = if onCustom {
+    "自定义：{library.fontLabel}"
+  } else if library.face == "serif" {
+    "内置宋体"
+  } else {
+    "内置黑体"
+  }
+
+  /// 选一个字体文件，收进应用目录，之后正文就用它排。字体是设置，不是
+  /// 书：换一份就把上一份删掉，应用目录里不会攒一堆。
+  async fn importFont() {
+    do {
+      let paths = try await dialog.open(
+        title: "导入字体",
+        button: "导入",
+        filters: [dialog.Filter(name: "字体文件", extensions: ["ttf", "otf", "ttc", "woff", "woff2"])],
+      )
+      if paths.isEmpty() { return }
+      let used = try await library.importFont(paths[0])
+      snackbar("已用上「{used}」")
+    } catch e {
+      snackbar(lib.plain(e.message))
+    }
+  }
+
+  async fn dropFont() {
+    try? await library.removeFont()
+    snackbar("已移除导入的字体，正文用内置黑体")
+  }
 
   // 设置一多，小屏放不下：内容进 Scroll，标题和关闭按钮留在上面。
   Column {
@@ -305,21 +342,42 @@ component Appearance(typeface: string, cacheBytes: int = 0) {
           font: .headline
           color: palette.ink
         }
-        Segmented(["宋体", "黑体"]) {
-          selected: if library.face == "sans" { 1 } else { 0 }
+        Segmented(faces) {
+          selected: fontAt
           grow: 1
-          on change(i) { library.face = if i == 1 { "sans" } else { "serif" } }
-        }
-        Text("黑体在 iPhone 上是苹方；这台设备读不到时仍用宋体。") {
-          font: .caption
-          color: palette.muted
-          lines: 2
-        }
-        if !typeface.isEmpty() {
-          Text("字体文件：{typeface}") {
-            font: .footnote
-            color: palette.muted
+          on change(i) {
+            if i == 0 { library.face = "serif" } else if i == 2 { library.face = "custom" } else { library.face = "sans" }
           }
+        }
+        // 一台设备上的字体是设置的一部分：导进来就留在这台机器上，
+        // 和内置的一样不用联网。
+        Row {
+          gap: 12
+          align: .center
+          Text("内置宋体、黑体随应用走；也可以用自己导入的字体。") {
+            font: .caption
+            color: palette.muted
+            grow: 1
+            lines: 2
+          }
+          Button("导入字体…") {
+            font: .footnote
+            variant: .glass
+            color: palette.ink
+            on press { await importFont() }
+          }
+          if hasCustom {
+            Button("移除") {
+              font: .footnote
+              variant: .glass
+              color: palette.muted
+              on press { await dropFont() }
+            }
+          }
+        }
+        Text(fontNow) {
+          font: .footnote
+          color: palette.muted
         }
         if cacheBytes > 0 {
           Text("引擎缓存：{lib.sizeText(cacheBytes)}") {

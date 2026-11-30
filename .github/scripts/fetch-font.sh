@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# Fetches the fonts the app embeds: fonts/NotoSerifSC-Regular.woff (the
-# body face) and fonts/NotoSansSC-Regular.woff (the 黑体 option's fallback).
-# Each is 6–8 MB and the same on every machine, so the repository doesn't
-# carry them: this script downloads them, and checks that what it got is the
-# face the pages were set in.
+# Fetches the fonts the app embeds: fonts/NotoSansSC-Regular.woff (the
+# 黑体, the default body face) and fonts/NotoSerifSC-Regular.woff (the 宋体
+# option). Each is 6–8 MB and the same on every machine, so the repository
+# doesn't carry them: this script downloads them, and checks that what it got
+# is the face the pages were set in.
 #
 #   .github/scripts/fetch-font.sh
 #

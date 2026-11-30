@@ -2,13 +2,18 @@
 
 The app embeds two faces:
 
-- `NotoSerifSC-Regular.woff` — Noto Serif SC Regular (version 2.003), the
-  body face every book is set in when the reader hasn't picked 黑体.
 - `NotoSansSC-Regular.woff` — Noto Sans SC Regular (version 2.004), the
-  bundled 黑体. The system's own black face (PingFang on Apple platforms,
-  Noto Sans CJK on Android, YaHei on Windows) is preferred when it can be
-  read as a file; this one is there for when it can't, as on iOS where
-  PingFang can live only in the dyld cache.
+  黑体. It's the body face every book is set in unless the reader picks the
+  serif or imports a face of their own.
+- `NotoSerifSC-Regular.woff` — Noto Serif SC Regular (version 2.003), the
+  宋体 option.
+
+Both come with the app, on every platform: the app never asks the system for
+its font files, so a book is set the same way on an iPhone, an Android phone
+and a desktop. A reader can import a `.ttf`, `.otf`, `.ttc`, `.woff` or
+`.woff2` of their own from 阅读设置 → 字体; that file goes into the app's own
+directory and is the third choice beside the two. Imported or not, the pages
+fall back to the bundled 黑体.
 
 Both are under the SIL Open Font License in `OFL.txt`.
 

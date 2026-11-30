@@ -63,74 +63,20 @@ let chromeMargin: float = 16
 /// the saved place and the band window read it when they need it.
 var scrollAt = 0.0
 
-/// The face the pages are set in: a serif the app ships, so every device and
-/// every test lays the same book out the same way (and Chinese always has
-/// glyphs). SIL Open Font License; see fonts/OFL.txt.
-let bundledFace = embed.bytes("fonts/NotoSerifSC-Regular.woff")
-
-/// The 黑体 the app ships, for when the platform won't give a file: iOS's
-/// PingFang can live only in the dyld cache, and a reader asking for a black
-/// face should still get one. Same licence, same kind of file.
+/// The two faces the pages are set in: a serif and a 黑体 the app ships, so
+/// every device and every test lays a book out the same way (and Chinese
+/// always has glyphs). 黑体 is the default; a reader can pick the serif or
+/// import a face of their own, and every fallback still lands on one of
+/// these. SIL Open Font License; see fonts/OFL.txt.
+let bundledSerif = embed.bytes("fonts/NotoSerifSC-Regular.woff")
 let bundledSans = embed.bytes("fonts/NotoSansSC-Regular.woff")
 
-/// The families to ask the platform for, in order. iOS's font files aren't
-/// where a reader would guess (and some live in the dyld cache), so the
-/// platform's own font layer gives the path.
-let fontFamilies = ["Songti SC", "PingFang SC", "Hiragino Sans GB", "Songti TC", "Noto Serif CJK SC"]
-
-/// The faces a reader asking for 黑体 gets, in order. On iOS that's PingFang;
-/// Android's FontFiles maps it to Noto Sans CJK; Windows to YaHei.
-let sansFamilies = ["PingFang SC", "Hiragino Sans GB", "Heiti SC", "Noto Sans CJK SC", "Noto Sans SC", "Microsoft YaHei"]
-
-/// The file list to try when the platform can't name one.
-fn fontCandidates() -> [string] {
-  if @platform == .iOS || @platform == .macOS {
-    return [
-      "/System/Library/Fonts/Supplemental/Songti.ttc",
-      "/System/Library/Fonts/PingFang.ttc",
-      "/System/Library/Fonts/Supplemental/STIXTwoText.ttf",
-    ]
-  }
-  if @platform == .windows {
-    return [
-      "C:/Windows/Fonts/simsun.ttc",
-      "C:/Windows/Fonts/msyh.ttc",
-      "C:/Windows/Fonts/segoeui.ttf",
-    ]
-  }
-  return [
-    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-    "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
-    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
-  ]
-}
-
-/// 黑体的文件：苹方在 iOS 的 LanguageSupport 里，Android 是 Noto Sans CJK。
-fn sansCandidates() -> [string] {
-  if @platform == .iOS || @platform == .macOS {
-    return [
-      "/System/Library/Fonts/LanguageSupport/PingFang.ttc",
-      "/System/Library/Fonts/PingFang.ttc",
-      "/System/Library/Fonts/Supplemental/PingFang.ttc",
-      "/System/Library/Fonts/LanguageSupport/Hiragino Sans GB.ttc",
-      "/System/Library/Fonts/Supplemental/STHeiti Medium.ttc",
-    ]
-  }
-  if @platform == .windows {
-    return [
-      "C:/Windows/Fonts/msyh.ttc",
-      "C:/Windows/Fonts/msyh.ttf",
-      "C:/Windows/Fonts/segoeui.ttf",
-    ]
-  }
-  return [
-    "/system/fonts/NotoSansCJK-Regular.ttc",
-    "/system/fonts/DroidSansFallback.ttf",
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-  ]
+/// The face the engine is measuring with, as the app knows it: which of the
+/// three the reader picked, and which imported file when it's their own. A
+/// change to either is a new engine and a new batch of pages.
+fn faceKey(face: string, fontFile: string) -> string {
+  if fontFile.isEmpty() { return face }
+  return "{face}-{fontFile}"
 }
 
 /// The file the engine reads: the import's, or one written from the text the
@@ -152,61 +98,6 @@ async fn bookFileOf(book: lib.Book) throws -> string {
     }
   }
   return path
-}
-
-/// Whatever the system's font directory has, the faces named first. `any`
-/// allows the first file as a last resort; a face that must have Chinese
-/// (黑体) leaves it off, so it can fall back to the bundled serif instead of
-/// a symbol or Latin-only face.
-fn walkSystemFonts(keys: [string], any: bool = true) -> string {
-  for dir in ["/System/Library/Fonts", "/System/Library/Fonts/Supplemental", "/System/Library/Fonts/LanguageSupport", "/System/Library/Fonts/Core"] {
-    if let entries = try? fs.walk(dir) {
-      let fonts = entries.filter(e => !e.isDir && (e.name.lower().hasSuffix(".ttc") || e.name.lower().hasSuffix(".ttf")))
-      for key in keys {
-        for entry in fonts {
-          if entry.name.lower().contains(key) { return entry.path }
-        }
-      }
-      if any, let first = fonts.first() { return first.path }
-    }
-  }
-  return ""
-}
-
-/// The font the engine measures with: the platform's, by family name; else
-/// a file at one of the usual paths.
-fn fontFile() -> string {
-  let files = try? bookpage.FontFiles()
-  if let files = files {
-    for family in fontFamilies {
-      if let found = try? files.path(family: family) {
-        if !found.isEmpty() { return found }
-      }
-    }
-  }
-  for path in fontCandidates() {
-    if fs.exists(path) { return path }
-  }
-  // Nothing named: whatever the system's font directory has. The Chinese
-  // faces by name first, since that's what the text is.
-  return walkSystemFonts(["song", "ping", "hiragino", "heiti", "kai", "noto", "wqy", "droid"])
-}
-
-/// The sans face: PingFang first on Apple's platforms, then whatever the
-/// platform's font layer calls a black face, then the usual files.
-fn fontFileSans() -> string {
-  let files = try? bookpage.FontFiles()
-  if let files = files {
-    for family in sansFamilies {
-      if let found = try? files.path(family: family) {
-        if !found.isEmpty() { return found }
-      }
-    }
-  }
-  for path in sansCandidates() {
-    if fs.exists(path) { return path }
-  }
-  return walkSystemFonts(["ping", "hiragino", "heiti", "yahei", "noto", "droid", "wqy"], any: false)
 }
 
 /// A page's side margin in points: the default proportion (7.5% of the page,
@@ -350,7 +241,6 @@ component Reader(book: lib.Book) {
   state frame = Frame()
   state error = ""
   state warning = ""
-  state fontName = ""
   /// The face the engine was opened with: changing it takes a new engine.
   state mountedFace = ""
   state opened = false
@@ -408,6 +298,17 @@ component Reader(book: lib.Book) {
   /// changes about what the tree shows, so it is the state; the position
   /// itself is `scrollAt`, written every frame without a rebuild.
   state windowBucket = 0
+  /// The way the reader is going: 1 down, -1 up, 0 before the first move. A
+  /// window keeps its room ahead of the reader, not behind, so this is part
+  /// of what it asks the column for.
+  state scrollDir = 0
+  /// Bumped once the hand has been still for a moment. Bands are drawn then:
+  /// a fling that crosses a tile every 80 ms would have every pass cancelled
+  /// before it finished, and the engine paints one band at a time.
+  state paintTick = 0
+  /// The tick the bands on screen were drawn for. A pass that only follows a
+  /// tile crossing shows what is already on disk and waits for the next one.
+  state paintedTick = 0
   /// The column as it was last laid out: the type, the margins and the view's
   /// size — never the paper. A new paper is another picture of the same
   /// column, so it must not lay the column out again.
@@ -736,6 +637,7 @@ component Reader(book: lib.Book) {
       columnReady = false
       scrollAt = 0.0
       windowBucket = 0
+      scrollDir = 0
       tiles = []
     } else {
       let count = engine.chapterCount(engineId)
@@ -890,7 +792,9 @@ component Reader(book: lib.Book) {
     shownPercent = percentAt(target)
     scrollTarget = target
     scrollTick += 1
-    rememberScroll()
+    // 一次跳转不是滑行：到哪儿就在哪儿画满一窗，不等手停下来。
+    paintTick += 1
+    placeTick += 1
   }
 
   /// A flow y the reader asked for outright: nothing to come back to.
@@ -940,17 +844,23 @@ component Reader(book: lib.Book) {
   /// The flow's height as the engine measures it now. Chapters are measured as
   /// the reader reaches them, so the total grows into the truth; the Scroll's
   /// content size has to follow it, or the end of the book sits at the wrong y.
-  fn refreshColumn() {
-    if !engine.isOpen(engineId) || !columnReady { return }
+  /// True when it moved: every band below a freshly measured chapter has a new
+  /// start, so a window drawn before that is a window with the wrong pictures.
+  fn refreshColumn() -> bool {
+    if !engine.isOpen(engineId) || !columnReady { return false }
     let total = engine.flowHeight(engineId)
-    if total <= 0 || (total - scrollHeight).abs() < 1 { return }
+    if total <= 0 || (total - scrollHeight).abs() < 1 { return false }
     scrollHeight = total
+    return true
   }
 
   /// A band is smaller than the viewport: one screen per bitmap makes every
   /// band boundary a large image upload. 512 DIP keeps each one small, and a
-  /// few of them fit around the visible screen — and a band is only a few
-  /// milliseconds to draw, so a window fills in quickly.
+  /// few of them fit around the visible screen. Text is a few milliseconds a
+  /// band; a band with a picture in it pays one full decode the first time
+  /// (that is what the engine's picture cache and `setLimits` are for).
+  /// The cap is the engine's pixel budget per band: past it the engine
+  /// refuses the band, and a refused band is a band that never fills in.
   fn scrollTileHeight() -> float {
     if frame.width <= 0 { return 400 }
     let cap = 8_000_000.0 / (frame.width * scale * scale)
@@ -959,43 +869,23 @@ component Reader(book: lib.Book) {
     return if capped < 256 { 256.0 } else { capped }
   }
 
-  /// The windows the column needs around the one showing: one tile of
-  /// overscan either side, so a small scroll doesn't ask for new bitmaps.
-  /// Bands sit on flow boundaries, not chapter ones: the engine stitches a band
-  /// that crosses a chapter, so a seam is never a blank line or a new bitmap.
+  /// The windows the column needs around the one showing: a band or two of
+  /// room, more of it ahead of the reader than behind (`lib.room`). Bands sit
+  /// on flow boundaries, not chapter ones: the engine stitches a band that
+  /// crosses a chapter, so a seam is never a blank line or a new bitmap.
   fn windowTiles(offset: float) -> [ScrollTile] {
     var out: [ScrollTile] = []
     var content = offset - scrollTopPad
     if content < 0 { content = 0 }
     if content > scrollHeight { content = scrollHeight }
-    for band in lib.bands(content, frame.height, scrollTile, scrollHeight, scrollTile * 2) {
+    let space = lib.room(scrollTile, scrollDir)
+    for band in lib.bands(content, frame.height, scrollTile, scrollHeight, space.before, space.after) {
       out.push(ScrollTile(
         key: band.key(), y: band.y, top: scrollTopPad + band.y,
         height: band.height, path: "",
       ))
     }
     return out
-  }
-
-  /// The reader's place in the column, as the engine's chapter and how far into
-  /// it. Saving waits for the scroll to settle: a fling crosses several bands,
-  /// and a store write per band is disk work in the middle of the gesture.
-  fn rememberScroll() {
-    if scrollHeight <= 0 { return }
-    let index = engine.flowSpineAt(engineId, contentY())
-    if index >= 0 {
-      hereChapter = windowBase + index
-      herePercent = scrollWithin()
-      placeTick += 1
-    }
-    // 在线书的窗口不长：滚到这一窗的底，还有下一章就去拼下一窗。
-    let count = engine.chapterCount(engineId)
-    if windowed && windowTarget < 0 && !switching && columnReady && windowBase + count < windowTotal {
-      if contentY() + frame.height >= scrollHeight - 2 {
-        windowEnd = false
-        requestWindow(windowBase + count)
-      }
-    }
   }
 
   fn savePlace() {
@@ -1313,10 +1203,16 @@ component Reader(book: lib.Book) {
   // The bands around the reader. One band is a few milliseconds now that the
   // engine paints only what's in it, so a window is filled band by band: what
   // is already on disk shows before anything new is drawn, and each new band
-  // shows as soon as it lands, nearest the reader first. A fling then fills in
-  // behind the finger instead of blanking the page until the whole window is
-  // ready.
-  task("{windowBucket}:{columnReady}:{scrollHeight.int()}:{scrollTile.int()}:{frame.width.int()}:{frame.height.int()}:{fileTag()}") {
+  // shows as soon as it lands, nearest the reader first.
+  //
+  // Two things keep that from working against itself. A pass that only follows
+  // a tile crossing does not draw the room around the reader — a fling throws
+  // that away before the paint lands, and the engine paints one band at a
+  // time, so a band nobody sees delays the one under the finger. Those wait for
+  // `paintTick`, which a still hand bumps. And a band that already exists on
+  // disk is shown, not drawn again: a pass cancelled mid-window leaves its
+  // `spawn` painting, and that paint finishes the band for the next pass.
+  task("{windowBucket}:{columnReady}:{scrollHeight.int()}:{scrollTile.int()}:{frame.width.int()}:{frame.height.int()}:{fileTag()}:{paintTick}:{scrollDir}") {
     if library.mode != "scroll" || !columnReady || scrollHeight <= 0 { return }
 
     // Now and then, while the reader moves: one session writes a band every
@@ -1378,6 +1274,10 @@ component Reader(book: lib.Book) {
     if changed { tiles = next }
     if next.any(t => !t.path.isEmpty()) { announceReady() }
 
+    // 手停下来这一轮才是「画一窗」的那一轮。
+    let settled = paintTick != paintedTick
+    if settled { paintedTick = paintTick }
+
     // Nearest the reader first: the visible screen, then the room around it.
     let content = contentY()
     var order: [int] = []
@@ -1388,6 +1288,16 @@ component Reader(book: lib.Book) {
       if !next[i].path.isEmpty() { continue }
       let tile = next[i]
       let file = fileOf(tile)
+      // 滑行途中只画读者正看着的那一块：一窗的余量是给停下来的那一下的。
+      let onScreen = tile.y < content + viewHeight && tile.y + tile.height > content
+      if !settled && !onScreen { continue }
+      // The last pass may have finished this very band: a cancelled task's
+      // `spawn` still runs, and it paints behind the same lock this would.
+      if fs.exists(file) {
+        next[i] = ScrollTile(key: tile.key, y: tile.y, top: tile.top, height: tile.height, path: file)
+        tiles = next
+        continue
+      }
       // A band is laid out and rasterized off the main thread: a screenful
       // takes long enough to show as a hitch while the finger is scrolling.
       let _drawn = await engine.renderBand(
@@ -1405,12 +1315,59 @@ component Reader(book: lib.Book) {
       }
     }
 
+    if !settled { return }
+
+    // 量到读者前面去：下面那一两章的高度成了实测值，再往后的章起点就不再
+    // 因为「前面某一章变高了」而挪动 —— 带子不改名，读者也不会在两帧之间
+    // 被挪一下。排版在另一个线程上跑，主线程不等它。
+    let at = hereChapter - windowBase
+    let count = engine.chapterCount(id)
+    if at >= 0 && at < count {
+      let _ahead = await engine.measureAhead(id, at + 1)
+      if at + 2 < count { let _further = await engine.measureAhead(id, at + 2) }
+    }
+
     // Laying these bands out measured the chapters they touch: the column's
     // height is more true than it was, and the place the reader asked for now
     // has a measured top to land on. Both follow from the same pass, in this
-    // order — the new total first, then the place inside it.
-    refreshColumn()
+    // order — the new total first, then the place inside it. A total that
+    // moved renames every band below the chapter that measured it, so that
+    // window is drawn again, on this pass's terms.
+    if refreshColumn() { paintTick += 1 }
     settleAnchor()
+  }
+
+  // 手停下来了：同一个窗户安静这么久，就把这一窗缺的带子画出来。滚动每跨
+  // 过一块就重启它，所以滑行途中它什么也不做。（换纸、换字也算一次：那一窗
+  // 的带子都换了名字，值得画一满窗。）
+  task("{windowBucket}:{columnReady}:{fileTag()}") {
+    if library.mode != "scroll" || !columnReady || scrollHeight <= 0 { return }
+    await sleep(120ms)
+    paintTick += 1
+  }
+
+  // 读者在哪一章、章内几分之几、全书几分之几：跟着滚动的每一块跑一次，不在
+  // 滚动的每一帧里问。引擎的那把锁画带子的时候在别人手里（一张图要解几十
+  // 毫秒），在滚动事件里等它，就是那一下卡顿。
+  task("{placeTick}:{columnReady}:{scrollHeight.int()}") {
+    if library.mode != "scroll" || !columnReady || scrollHeight <= 0 { return }
+    let place = await engine.flowPlace(engineId, contentY())
+    if place.spine < 0 { return }
+    hereChapter = windowBase + place.spine
+    herePercent = place.within
+    let percent = if place.percent <= 0 { 0 } else if place.percent >= 1 { 100 } else { (place.percent * 100).int() }
+    if percent != shownPercent { shownPercent = percent }
+    // 刚量过的这一章让总高变了：滚动容器的内容尺寸跟上。这一问是顺手带
+    // 回来的，不再为了它单独去等那把锁。
+    if place.total > 0 && (place.total - scrollHeight).abs() >= 1 { scrollHeight = place.total }
+    // 在线书的窗口不长：滚到这一窗的底，还有下一章就去拼下一窗。
+    let count = engine.chapterCount(engineId)
+    if windowed && windowTarget < 0 && !switching && windowBase + count < windowTotal {
+      if contentY() + frame.height >= scrollHeight - 2 {
+        windowEnd = false
+        requestWindow(windowBase + count)
+      }
+    }
   }
 
   // A fling crosses tiles. Save once it has been quiet for a moment; the
@@ -1457,8 +1414,9 @@ component Reader(book: lib.Book) {
     let rules = library.textRules()
     let align = library.align
     let profile = library.profile
-    // 字体也在里面：换字体是另一批字、另一批页。
-    return "s{size}-l{line}-m{margin}-k{letter}-w{word}-a{align}-r{rules}-p{profile}-f{library.face}"
+    // 字体也在里面：换字体是另一批字、另一批页。导入的字体说的是哪个
+    // 文件，不只是「自定义」一项。
+    return "s{size}-l{line}-m{margin}-k{letter}-w{word}-a{align}-r{rules}-p{profile}-f{faceKey(library.face, library.fontFile)}"
   }
 
   /// The paper a page was drawn on, as its file name says it: the same lines on
@@ -1613,33 +1571,25 @@ component Reader(book: lib.Book) {
     if spine < 0 { spine = 0 }
   }
 
-  /// 字体：读者选的先试。黑体先找平台的苹方/Noto Sans，找不到用应用
-  /// 带的那份，再不行才退回宋体。引擎一套字体装一次，换字体由
-  /// openBook 重开引擎。
+  /// 字体：读者选的先试，三个都落在应用自己带的字上。导入的字体读不出
+  /// 来时说明白，正文退回内置黑体，不会没字。引擎一套字体装一次，换字体
+  /// 由 openBook 重开引擎。
   fn mountFace(id: engine.Engine?) {
     warning = ""
-    if library.face == "sans" {
-      let font = fontFileSans()
-      if !font.isEmpty() && engine.registerFont(id, path: font) {
-        fontName = lib.fileName(font)
-        return
-      }
-      if engine.registerFontBytes(id, data: bundledSans) {
-        fontName = "Noto Sans SC"
-        return
-      }
-      warning = "这台设备上找不到黑体，正文仍用宋体"
+    if library.face == "custom" && engine.registerFont(id, path: library.fontPath()) {
+      return
     }
-    if engine.registerFontBytes(id, data: bundledFace) {
-      fontName = "Noto Serif SC"
-    } else {
-      let font = fontFile()
-      fontName = lib.fileName(font)
-      if font.isEmpty() {
-        warning = "找不到可用的字体：正文画不出来"
-      } else if !engine.registerFont(id, path: font) {
-        warning = "字体打不开：{lib.fileName(font)}"
+    if library.face == "custom" {
+      warning = "导入的字体用不上，正文仍用黑体"
+    }
+    if library.face == "serif" {
+      if !engine.registerFontBytes(id, data: bundledSerif) {
+        warning = "内置宋体打不开：正文画不出来"
       }
+      return
+    }
+    if !engine.registerFontBytes(id, data: bundledSans) {
+      warning = "内置黑体打不开：正文画不出来"
     }
   }
 
@@ -1690,6 +1640,7 @@ component Reader(book: lib.Book) {
       scrollHeight = 0
       scrollAt = 0.0
       windowBucket = 0
+      scrollDir = 0
       tiles = []
       lastColumn = ""
     }
@@ -1702,7 +1653,7 @@ component Reader(book: lib.Book) {
   /// Opens the engine once, and the font it measures with.
   async fn openBook() throws {
     if opened {
-      if mountedFace == library.face { return }
+      if mountedFace == faceKey(library.face, library.fontFile) { return }
       // The engine keeps the faces it was given, so a new one is a new
       // engine, opened at the place the reader is.
       if library.mode == "scroll" { savePlace() }
@@ -1745,6 +1696,9 @@ component Reader(book: lib.Book) {
       if !named.isEmpty() { shownTitle = named }
     }
     engineId = id
+    // 一屏几张大图共用一份解码缓存。引擎默认留 24 MiB：一张手机上的全屏
+    // 图就有七八兆，两屏之间来回滚一遍，图就从缓存里被挤出去、又解一遍。
+    let _limits = engine.setLimits(id, maxPagePixels: 4096 * 4096, imageCacheBytes: 64 * 1024 * 1024)
     let now = time.now().unix()
     if sessionAt == 0 {
       sessionAt = now
@@ -1752,7 +1706,7 @@ component Reader(book: lib.Book) {
       countedTo = now
     }
     mountFace(id)
-    mountedFace = library.face
+    mountedFace = faceKey(library.face, library.fontFile)
     var firstChapter = saved.chapter
     if firstChapter < 0 { firstChapter = 0 }
     if windowed {
@@ -1779,7 +1733,7 @@ component Reader(book: lib.Book) {
   // One pass for every change: the chapter, the page, the view's size, the
   // size of the type, the paper, the reading mode. The engine's layout is
   // idempotent, so this is only as expensive as the page it produces.
-  task("{spine}:{page}:{frame.width}:{frame.height}:{library.size}:{library.line}:{library.margins}:{library.letter}:{library.word}:{library.theme}:{library.face}:{library.mode}:{chapterRev}:{reopenTick}") {
+  task("{spine}:{page}:{frame.width}:{frame.height}:{library.size}:{library.line}:{library.margins}:{library.letter}:{library.word}:{library.theme}:{faceKey(library.face, library.fontFile)}:{library.mode}:{chapterRev}:{reopenTick}") {
     if frame.width <= 32 { return }
     // A new paper is another picture of the column the reader is in, not
     // another layout: the band task follows the new tag by itself and the
@@ -2047,18 +2001,21 @@ component Reader(book: lib.Book) {
             // rebuilds nothing. A bookmark and the saved place read it.
             scrollAt = y
             // The native Scroll moves the paper; the app only needs a new
-            // window when the reader crosses a tile. The capsule gets its
-            // own, much cheaper number.
+            // window when the reader crosses a tile. Nothing here asks the
+            // engine anything: its lock belongs to the band being painted,
+            // and waiting for a picture to decode is exactly the hitch this
+            // handler must not have. What the engine knows — the chapter,
+            // the percent — is asked from a task, off this frame.
             let bucket = windowBucketOf(y)
             if bucket != windowBucket {
+              let way = if bucket > windowBucket { 1 } else { -1 }
+              if way != scrollDir { scrollDir = way }
               windowBucket = bucket
               // Once a band, not once a frame: a session is measured in
               // minutes, and this is the first write that rebuilds anything.
               touch()
-              rememberScroll()
+              placeTick += 1
             }
-            let p = percentAt(y)
-            if p != shownPercent { shownPercent = p }
           }
           View {
             height: scrollTopPad + scrollHeight + pageMargins.bottom
@@ -2221,7 +2178,7 @@ component Reader(book: lib.Book) {
           icon: Icons.typography
           variant: .glass
           label: "排版"
-          on press { present(Appearance(typeface: fontName, cacheBytes: engine.memoryBytes(engineId))) }
+          on press { present(Appearance(cacheBytes: engine.memoryBytes(engineId))) }
         }
         Button("") {
           icon: if marked != none { Icons.bookmarkFilled } else { Icons.bookmark }

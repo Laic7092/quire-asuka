@@ -266,30 +266,4 @@ private class AndroidBookPage(events: BookPageEvents) : BookPage {
     }
 }
 
-/// Where a font's file is on Android, by family name. The system's faces are
-/// files under /system/fonts, so the family name maps to one, probed by name.
-private object SystemFonts : FontFiles {
-    private val known = mapOf(
-        "Songti SC" to listOf("/system/fonts/NotoSerifCJK-Regular.ttc"),
-        "Songti TC" to listOf("/system/fonts/NotoSerifCJK-Regular.ttc"),
-        "Noto Serif CJK SC" to listOf("/system/fonts/NotoSerifCJK-Regular.ttc"),
-        "PingFang SC" to listOf(
-            "/system/fonts/NotoSansCJK-Regular.ttc",
-            "/system/fonts/DroidSansFallback.ttf",
-        ),
-        "Hiragino Sans GB" to listOf("/system/fonts/DroidSansFallback.ttf"),
-        "Noto Sans CJK SC" to listOf("/system/fonts/NotoSansCJK-Regular.ttc"),
-        "DejaVu Serif" to listOf("/system/fonts/DejaVuSerif.ttf"),
-    )
-
-    override fun path(family: String): String {
-        for (file in known[family].orEmpty()) {
-            if (File(file).canRead()) return file
-        }
-        return ""
-    }
-}
-
-fun makeFontFiles(): FontFiles = SystemFonts
-
 fun makeBookPage(events: BookPageEvents): BookPage = AndroidBookPage(events)

@@ -32,6 +32,15 @@
 
 #include "ebook_abi.h"
 
+// 一次问完读者在哪：章、章内比例、全书比例。布局与 `ebook_abi.h` 里的
+// `EbLoc` 同一种形状（标量按值），Asuka 能直接读。
+typedef struct {
+    int32_t spine; /* -1：这个 y 不在正文里 */
+    float within;  /* 0..1，这一章 */
+    float percent; /* 0..1，全书 */
+    float total;   /* 全书流坐标的总长，也就是滚动容器的 contentSize */
+} QuirePlace;
+
 // The engine handle is a `Mutex<Engine>` inside: any thread may call it, and
 // calls queue there rather than race. Asuka's `spawn` still won't take an
 // extern type across threads, so a band is drawn through a lease: a pointer
@@ -137,6 +146,68 @@ int32_t quire_flow_band_lease(uint64_t address, float y, float height,
     }
     quire_engine_free(engine);
     return rc;
+}
+
+// 一个流坐标落在哪一章、章内几分之几、全书几分之几，一次问完。
+//
+// 这三问在引擎的那把锁后面，而画一块带子整段时间都握着那把锁：宿主在滚动
+// 的每一帧里问它，就是在等一次图片解码。所以它们也走 lease —— 问的人站在
+// 另一个线程上等，滚动的这一帧不站。
+QuirePlace quire_flow_place_lease(uint64_t address, float y) {
+    QuirePlace place = {-1, 0.0f, 0.0f, 0.0f};
+    EbEngine *engine = (EbEngine *)(uintptr_t)address;
+    if (engine != NULL) {
+        int32_t spine = eb_plain_scroll_spine_at(engine, y);
+        if (spine >= 0) {
+            // 这一章可能还是估计值：量它（只量它），章内比例才说得准。
+            EbScrollChapter chapter = eb_plain_scroll_chapter(engine, (uint32_t)spine);
+            place.spine = spine;
+            if (chapter.ok && chapter.height > 0.0f) {
+                float local = y - chapter.top;
+                if (local < 0.0f) {
+                    local = 0.0f;
+                }
+                if (local > chapter.height) {
+                    local = chapter.height;
+                }
+                place.within = local / chapter.height;
+            }
+        }
+        float percent = eb_plain_scroll_progress(engine, y);
+        place.percent = percent < 0.0f ? 0.0f : percent;
+        // 刚量过这一章：总高跟着变。跟着滚动的这一问顺手把它带回来，
+        // 主线程就不必为「内容多高了」再问一次引擎（那把锁可能正被画带子
+        // 的握着）。
+        float total = eb_plain_scroll_total_height(engine);
+        place.total = total < 0.0f ? 0.0f : total;
+    }
+    quire_engine_free(engine);
+    return place;
+}
+
+// 量一章（排版），给 spawn 用：读者下面那一两章的排版不发生在主线程上。
+// 量过的高度是实测值，它后面的章起点就不再是估计的 —— 带子不会改名重画，
+// 读者也不会在两帧之间被挪一下。
+int32_t quire_flow_measure_lease(uint64_t address, uint32_t spine) {
+    EbEngine *engine = (EbEngine *)(uintptr_t)address;
+    int32_t rc = -1;
+    if (engine != NULL) {
+        EbScrollChapter chapter = eb_plain_scroll_chapter(engine, spine);
+        rc = chapter.ok ? 0 : -2;
+    }
+    quire_engine_free(engine);
+    return rc;
+}
+
+// 资源上限：单页像素、图片缓存字节（解码后的 RGBA）。默认 4096×4096 与
+// 24 MiB —— 一屏几张大图就把彼此挤出去了，上下滚一遍要重解一遍。
+int32_t quire_set_limits(EbEngine *engine, int64_t max_page_pixels,
+                         int64_t image_cache_bytes) {
+    if (engine == NULL || max_page_pixels < 0 || image_cache_bytes < 0) {
+        return -1;
+    }
+    return eb_plain_set_limits(engine, (uint64_t)max_page_pixels,
+                               (uint64_t)image_cache_bytes);
 }
 
 void quire_selection_free(EbSelection *selection) {

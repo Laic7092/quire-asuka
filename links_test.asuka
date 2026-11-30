@@ -117,7 +117,7 @@ test "a page's link says where it goes" {
   let id = engine.open(file)
   expect(engine.isOpen(id))
   // The face the pages are set in, so the text is laid out at all.
-  expect(engine.registerFontBytes(id, data: bundledFace))
+  expect(engine.registerFontBytes(id, data: bundledSerif))
   let margins = engine.Margins(top: 40, right: 20, bottom: 40, left: 20)
   expect(engine.layout(id, 0, 390, 844, margins, 1, 1.6) > 0)
 
@@ -183,7 +183,7 @@ test "an EPUB's bibliography and pictures are the engine's" {
   expect(!caps.txt)
 
   // 第二张的图：引擎报固有尺寸，原图按 EQP1 交给宿主。
-  expect(engine.registerFontBytes(id, data: bundledFace))
+  expect(engine.registerFontBytes(id, data: bundledSerif))
   let margins = engine.Margins(top: 40, right: 20, bottom: 40, left: 20)
   expect(engine.layout(id, 1, 390, 844, margins, 1, 1.6) > 0)
   expect(engine.lastChapter(id) == 1)

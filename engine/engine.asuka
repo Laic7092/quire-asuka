@@ -107,6 +107,18 @@ extern struct Loc {
   progress: Float32
 }
 
+/// A flow point as the reader's place: the chapter it's in, how far into that
+/// chapter (0…1) and how far into the book (0…1).
+extern struct RawPlace {
+  /// -1: this y holds no text.
+  spine: Int32
+  within: Float32
+  percent: Float32
+  /// The column's whole height as the engine has it now: the chapters measured
+  /// so far, estimates for the rest. It grows as the reader goes.
+  total: Float32
+}
+
 /// One rectangle of a selection, in the page's own points.
 extern struct SelectionRect {
   /// 0: no such rectangle.
@@ -205,6 +217,15 @@ extern fn quire_flow_band_lease(
   address: UInt64, y: Float32, height: Float32, scale: Float32,
   ink: UInt32, paper: UInt32, bold: bool, path: CString,
 ) -> Int32
+/// Where a flow y is, asked through a lease: the chapter, the chapter's own
+/// fraction and the book's, in the one call the painter's lock allows.
+extern fn quire_flow_place_lease(address: UInt64, y: Float32) -> RawPlace
+/// Lays one chapter out through a lease: the height becomes measured, so the
+/// chapters after it stop moving.
+extern fn quire_flow_measure_lease(address: UInt64, spine: UInt32) -> Int32
+/// The engine's resource limits: one page's pixels, and the decoded pictures'
+/// bytes. A host whose screen holds several large pictures sets the second.
+extern fn quire_set_limits(engine: Engine?, maxPagePixels: Int64, imageCacheBytes: Int64) -> Int32
 extern fn eb_plain_scroll_hit(engine: Engine?, x: Float32, y: Float32) -> ScrollLoc
 extern fn eb_plain_scroll_line_y(engine: Engine?, spine: UInt32, line: UInt32) -> Float32
 extern fn eb_plain_scroll_anchor_y(engine: Engine?, spine: UInt32, fragment: CString) -> Float32
@@ -509,10 +530,58 @@ pub async fn renderBand(id: Engine?, y: float, height: float, scale: float, ink:
   }
 }
 
+/// A flow point as the reader's place: the chapter it's in, how far into that
+/// chapter, and how far into the book. What `flowPlace` answers.
+pub struct FlowPlace {
+  /// -1: this y holds no text.
+  spine: int
+  within: float
+  percent: float
+  /// The column's height as the engine has it now (measured chapters, and
+  /// estimates for the ones not laid out yet); 0 when there's no session.
+  total: float
+}
+
 /// Flow point → the text there (spine -1 when there's none).
 pub fn flowHit(id: Engine?, x: float, y: float) -> FlowLoc {
   let loc = eb_plain_scroll_hit(id, x, y)
   return FlowLoc(spine: int(loc.spine), line: int(loc.line), byte: int(loc.byte), y: loc.y)
+}
+
+/// A flow y as the reader's place, asked on another thread.
+///
+/// The engine holds one lock, and a band being painted holds it for the whole
+/// paint — tens of milliseconds when the band decodes a picture. Asking this
+/// from the scroll's own frame means waiting there, which is the hitch the
+/// reader feels; asked from a `spawn`, the waiting is a worker thread's.
+pub async fn flowPlace(id: Engine?, y: float) -> FlowPlace {
+  if !isOpen(id) { return FlowPlace(spine: -1, within: 0, percent: 0, total: 0) }
+  let lease = quire_engine_lease(id)
+  if lease == 0 { return FlowPlace(spine: -1, within: 0, percent: 0, total: 0) }
+  let raw = await spawn { return quire_flow_place_lease(lease, y) }
+  return FlowPlace(spine: int(raw.spine), within: raw.within, percent: raw.percent, total: raw.total)
+}
+
+/// Lays a chapter out ahead of the reader, on another thread.
+///
+/// A chapter's height is an estimate until it is laid out, and every chapter
+/// after it is placed by that estimate. Measuring early is what keeps the tops
+/// from moving under the reader: a band keeps its name, so it is not drawn
+/// again, and the page doesn't jump when the total grows.
+pub async fn measureAhead(id: Engine?, index: int) -> bool {
+  if !isOpen(id) || index < 0 { return false }
+  let lease = quire_engine_lease(id)
+  if lease == 0 { return false }
+  return await spawn { return quire_flow_measure_lease(lease, u32(clamping: index)) == 0 }
+}
+
+/// The engine's resource limits: one page's pixels, and how many bytes of
+/// decoded pictures it keeps. The defaults (4096×4096, 24 MiB) are for a reader
+/// of text with an occasional picture; a screen that shows several large ones
+/// wants more of the second, or they evict each other and decode again.
+pub fn setLimits(id: Engine?, maxPagePixels: int, imageCacheBytes: int) -> bool {
+  if !isOpen(id) { return false }
+  return quire_set_limits(id, maxPagePixels, imageCacheBytes) == 0
 }
 
 /// A line's box top, in flow coordinates; -1 when there's no such line.

@@ -162,13 +162,6 @@ pub fn paletteFor(theme: string) -> Palette {
   return Palette(paper: #fbfaf7, ink: #23211c, muted: #86817a, rule: #e6e2da)
 }
 
-/// The body face: a serif the platform actually has. On Apple's platforms
-/// that's Songti SC for Chinese; elsewhere the generic serif.
-pub fn bodyFamily() -> string {
-  if @platform == .iOS || @platform == .macOS { return "Songti SC" }
-  return "serif"
-}
-
 /// A color as the engine takes it: 0xRRGGBBAA.
 pub fn rgbaOf(c: Color) -> u32 {
   let hex = c.hex()

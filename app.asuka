@@ -159,6 +159,7 @@ component Quire {
   task {
     library.migratePaths()
     library.migrateRules()
+    library.migrateFace()
     // A page file names its book, type and chapter, not the engine build that
     // drew it. After an engine update (0.6.0's typography changes pagination)
     // the old bands must not be shown again.
