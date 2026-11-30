@@ -191,9 +191,18 @@ fn dropPagesFromAnotherEngine() {
 /// One visible band of the column, at its place in the book's flow. The column
 /// is a real Scroll and the engine owns the flow (chapter tops, seams), so a
 /// band is only ever a window onto it, never a row of a list.
+///
+/// A band is *named* by its chapter and the offset inside it, and only
+/// *placed* by `y`: a chapter that gets laid out moves the chapters after it,
+/// and the same picture goes to a new place instead of being drawn again. That
+/// is the difference between a window that shifts and a window that jumps.
 struct ScrollTile {
+  /// "chapter:offset" — the content, which never moves inside its own chapter.
   key: string
-  /// Where the band starts in the book's flow coordinates.
+  /// The chapter, and the offset in it the band starts at.
+  spine: int
+  local: float
+  /// Where the band starts in the book's flow coordinates, now.
   y: float
   /// And where it sits in the Scroll (the page's top room included).
   top: float
@@ -211,11 +220,12 @@ struct PageMark {
   h: float
 }
 
-/// One scroll band's file name: a slice of the flow, which may cross a chapter.
-fn slicePath(book: string, y: float, height: float, width: float, viewHeight: float, insetLeft: float, insetRight: float, scale: float, tag: string) -> string {
+/// One scroll band's file name: a slice of one chapter, named by the chapter and
+/// the offset in it, so the file outlives the chapter above it being laid out.
+fn slicePath(book: string, spine: int, local: float, height: float, width: float, viewHeight: float, insetLeft: float, insetRight: float, scale: float, tag: string) -> string {
   return fs.join([
     pagesDir(),
-    "{book}-scroll-{y.int()}-{height.int()}-{width.int()}-v{viewHeight.int()}-l{insetLeft.int()}r{insetRight.int()}-{(scale * 10).int()}-{tag}.eqp",
+    "{book}-scroll-b{spine}-{local.int()}-{height.int()}-{width.int()}-v{viewHeight.int()}-l{insetLeft.int()}r{insetRight.int()}-{(scale * 10).int()}-{tag}.eqp",
   ])
 }
 
@@ -869,20 +879,28 @@ component Reader(book: lib.Book) {
     return if capped < 256 { 256.0 } else { capped }
   }
 
-  /// The windows the column needs around the one showing: a band or two of
-  /// room, more of it ahead of the reader than behind (`lib.room`). Bands sit
-  /// on flow boundaries, not chapter ones: the engine stitches a band that
-  /// crosses a chapter, so a seam is never a blank line or a new bitmap.
-  fn windowTiles(offset: float) -> [ScrollTile] {
-    var out: [ScrollTile] = []
+  /// The bands the column needs around the one showing: a band or two of room,
+  /// more of it ahead of the reader than behind (`lib.room`).
+  ///
+  /// They sit on tile boundaries *inside each chapter*, so a band is named by
+  /// content that doesn't move. The chapters come from the engine, whose flow
+  /// coordinates are the only place the tops are known; asking is one lease
+  /// question on a worker, not one per band.
+  async fn windowTiles(offset: float) -> [ScrollTile] {
     var content = offset - scrollTopPad
     if content < 0 { content = 0 }
     if content > scrollHeight { content = scrollHeight }
     let space = lib.room(scrollTile, scrollDir)
-    for band in lib.bands(content, frame.height, scrollTile, scrollHeight, space.before, space.after) {
+    var from = content - space.before
+    if from < 0 { from = 0 }
+    let spans = (await engine.flowWindow(engineId, from, content + frame.height + space.after - from)).map(
+      c => lib.Span(spine: c.spine, top: c.top, height: c.height),
+    )
+    var out: [ScrollTile] = []
+    for tile in lib.tiles(spans, content: content, viewHeight: frame.height, tile: scrollTile, before: space.before, after: space.after) {
       out.push(ScrollTile(
-        key: band.key(), y: band.y, top: scrollTopPad + band.y,
-        height: band.height, path: "",
+        key: tile.key(), spine: tile.spine, local: tile.local,
+        y: tile.y, top: scrollTopPad + tile.y, height: tile.height, path: "",
       ))
     }
     return out
@@ -1234,7 +1252,7 @@ component Reader(book: lib.Book) {
 
     fn fileOf(tile: ScrollTile) -> string {
       return slicePath(
-        book: bookId, y: tile.y, height: tile.height,
+        book: bookId, spine: tile.spine, local: tile.local, height: tile.height,
         width: frame.width, viewHeight: viewHeight,
         insetLeft: left, insetRight: right,
         scale: scaleNow, tag: tag,
@@ -1249,7 +1267,7 @@ component Reader(book: lib.Book) {
     // the new screen until the reader scrolled it off.
     let old = tiles
     var next: [ScrollTile] = []
-    for tile in windowTiles(scrollAt) {
+    for tile in await windowTiles(scrollAt) {
       let file = fileOf(tile)
       var path = ""
       if old.any(seen => seen.path == file) {
@@ -1259,7 +1277,7 @@ component Reader(book: lib.Book) {
         // An earlier pass over this part of the book, under this same paper.
         path = file
       }
-      next.push(ScrollTile(key: tile.key, y: tile.y, top: tile.top, height: tile.height, path: path))
+      next.push(ScrollTile(key: tile.key, spine: tile.spine, local: tile.local, y: tile.y, top: tile.top, height: tile.height, path: path))
     }
     // Nothing new on screen: don't hand the view tree the same list again.
     var changed = next.count() != old.count()
@@ -1294,7 +1312,7 @@ component Reader(book: lib.Book) {
       // The last pass may have finished this very band: a cancelled task's
       // `spawn` still runs, and it paints behind the same lock this would.
       if fs.exists(file) {
-        next[i] = ScrollTile(key: tile.key, y: tile.y, top: tile.top, height: tile.height, path: file)
+        next[i] = ScrollTile(key: tile.key, spine: tile.spine, local: tile.local, y: tile.y, top: tile.top, height: tile.height, path: file)
         tiles = next
         continue
       }
@@ -1309,7 +1327,7 @@ component Reader(book: lib.Book) {
       // new paper draws it again, so this pass must not put it back.
       if tag != fileTag() { return }
       if fs.exists(file) {
-        next[i] = ScrollTile(key: tile.key, y: tile.y, top: tile.top, height: tile.height, path: file)
+        next[i] = ScrollTile(key: tile.key, spine: tile.spine, local: tile.local, y: tile.y, top: tile.top, height: tile.height, path: file)
         tiles = next
         announceReady()
       }

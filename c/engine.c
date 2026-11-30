@@ -199,6 +199,76 @@ int32_t quire_flow_measure_lease(uint64_t address, uint32_t spine) {
     return rc;
 }
 
+// 窗口里的一章。布局与 `EbScrollChapter` 同一种形状；Asuka 的 extern struct
+// 带不了数组，所以窗口是一章一问，问到一个 `ok == 0` 为止。
+typedef struct {
+    int32_t ok;     /* 0：这一章没有（n 超出窗口），其余字段无意义 */
+    uint32_t spine; /* 全书的章下标 */
+    float top;      /* 全书流坐标里的起点 */
+    float height;   /* 内容高度 */
+} QuireChapter;
+
+// 流坐标 `[y, y + height)` 覆盖到的第 `n` 章（按全书顺序）。
+//
+// 带子的名字从此是「章 + 章内偏移」，不是「全书的 y」：前面某一章被实测时，
+// 下面的章整体上下移，命名不该跟着变 —— 内容没变，变的只是它在流坐标里的
+// 位置。要知道每一章的起点才拼得出这个名字，而 `eb_plain_scroll_chapter`
+// 只给一章。Asuka 的 extern struct 过不去数组，宿主就按 n = 0, 1, 2 … 逐章
+// 问，问到一个 `ok == 0` 为止（一窗最多几章）。
+//
+// 一次询问会走到 n 那一章为止：`scroll_chapter` 会把没量过的章排出来，而
+// 同一个 n 再问不重排（高度索引里已是实测值）。窗外的章不动。
+//
+// 这一问**不动引用计数**：一个窗口要问好几章，每问一次就借还一次 lease 的
+// 话，句柄和 lease 一起归零，书会在问完第二章时被关掉。宿主借一次
+// （`quire_engine_lease`），问完用 `quire_flow_lease_free` 还一次。这一串
+// 调用都在同一个 `spawn` 里，中间没有 await：`spawn` 被取消也会跑完，lease
+// 不会漏。
+QuireChapter quire_flow_window_chapter_lease(uint64_t address, float y,
+                                             float height, int32_t n) {
+    QuireChapter none = {0, UINT32_MAX, 0.0f, 0.0f};
+    EbEngine *engine = (EbEngine *)(uintptr_t)address;
+    if (engine == NULL || n < 0 || !(height > 0.0f)) {
+        return none;
+    }
+    uint32_t count = eb_plain_scroll_chapter_count(engine);
+    int32_t start = eb_plain_scroll_spine_at(engine, y);
+    if (start < 0) {
+        // 走到卷尾之外了：最后一章就是窗口里的第一张。
+        if (count == 0) {
+            return none;
+        }
+        start = (int32_t)count - 1;
+    }
+    float bottom = y + height;
+    int32_t seen = 0;
+    QuireChapter found = none;
+    for (uint32_t index = (uint32_t)start; index < count; index++) {
+        EbScrollChapter chapter = eb_plain_scroll_chapter(engine, index);
+        if (chapter.spine == UINT32_MAX) {
+            break;
+        }
+        if (index != (uint32_t)start && chapter.top >= bottom) {
+            break;
+        }
+        if (seen == n) {
+            QuireChapter hit = {1, chapter.spine, chapter.top,
+                                chapter.ok ? chapter.height : 0.0f};
+            found = hit;
+            break;
+        }
+        seen++;
+    }
+    return found;
+}
+
+// 还掉一个借来的 lease（`quire_engine_lease` 借的那一个）。窗口查询借一次
+// 问好几章，问完在这里还；和 `quire_engine_free` 是同一件事，只是入口能被
+// Asuka 的 `spawn` 用整数地址调。
+void quire_flow_lease_free(uint64_t address) {
+    quire_engine_free((EbEngine *)(uintptr_t)address);
+}
+
 // 资源上限：单页像素、图片缓存字节（解码后的 RGBA）。默认 4096×4096 与
 // 24 MiB —— 一屏几张大图就把彼此挤出去了，上下滚一遍要重解一遍。
 int32_t quire_set_limits(EbEngine *engine, int64_t max_page_pixels,

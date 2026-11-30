@@ -217,6 +217,21 @@ extern fn quire_flow_band_lease(
   address: UInt64, y: Float32, height: Float32, scale: Float32,
   ink: UInt32, paper: UInt32, bold: bool, path: CString,
 ) -> Int32
+/// One chapter of a window, asked through a lease: `ok == 0` means there is no
+/// such chapter in the window (the app asks 0, 1, 2 … until it says so).
+extern struct RawWindowChapter {
+  ok: Int32
+  /// `UInt32.max` when there is no such chapter.
+  spine: UInt32
+  top: Float32
+  height: Float32
+}
+extern fn quire_flow_window_chapter_lease(
+  address: UInt64, y: Float32, height: Float32, n: Int32,
+) -> RawWindowChapter
+/// Gives back a lease the window query borrowed: it asks one chapter per call
+/// and the lease is held across all of them, so it comes back once.
+extern fn quire_flow_lease_free(address: UInt64)
 /// Where a flow y is, asked through a lease: the chapter, the chapter's own
 /// fraction and the book's, in the one call the painter's lock allows.
 extern fn quire_flow_place_lease(address: UInt64, y: Float32) -> RawPlace
@@ -483,6 +498,35 @@ pub fn flowChapter(id: Engine?, index: int) -> FlowChapter {
     spine: if c.spine == u32.max { -1 } else { int(c.spine) },
     top: c.top, height: c.height, ok: c.ok != 0,
   )
+}
+
+/// The chapters a flow window `[y, y + height)` covers, in book order.
+///
+/// A band is named by the chapter it belongs to and the offset inside it, not
+/// by its y in the whole book: when a chapter above is laid out and the ones
+/// below it move, the content at a given name hasn't changed — only where it
+/// sits. So the reader needs the chapters, with their tops, before it can name
+/// the bands of a window.
+///
+/// Asked on a worker, one chapter per call (an extern struct can't carry an
+/// array), and it is the window's chapters only: the ones outside it are not
+/// laid out, and a chapter this has measured once isn't measured again.
+pub async fn flowWindow(id: Engine?, y: float, height: float) -> [FlowChapter] {
+  if !isOpen(id) || height <= 0 { return [] }
+  let lease = quire_engine_lease(id)
+  if lease == 0 { return [] }
+  return await spawn {
+    var out: [FlowChapter] = []
+    var n = 0
+    while n < 16 {
+      let raw = quire_flow_window_chapter_lease(lease, y, height, i32(clamping: n))
+      if raw.ok == 0 || raw.spine == u32.max { break }
+      out.push(FlowChapter(spine: int(raw.spine), top: raw.top, height: raw.height, ok: true))
+      n += 1
+    }
+    quire_flow_lease_free(lease)
+    return out
+  }
 }
 
 /// The column's total height in points (the scroll container's content size):

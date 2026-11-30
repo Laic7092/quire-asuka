@@ -89,19 +89,21 @@ test "a book scrolls, and switches back to pages" {
   app.expect("0%")
   app.expectNo("下一章")
   // The bands are the engine's, written where the native view reads them, and
-  // named by their place in the book's flow (no chapter in the name: a band
-  // may cross one).
+  // named by the chapter and the offset in it (a band never crosses a chapter),
+  // so a chapter laid out later moves them without renaming them.
   let bands = scrollBands()
   expect(!bands.isEmpty())
-  expect(bands.any(b => b.y == 0))
+  expect(bands.any(b => b.spine == 0 && b.local == 0))
   // 停下来之后，眼前这一屏是被画满的：窗口留的余量不是给纸上留的缝。
   var covered = 0.0
-  for band in bands.sorted(key: b => b.y) {
-    if band.y <= covered && band.y + band.height > covered { covered = band.y + band.height }
+  for band in bands.filter(b => b.spine == 0).sorted(key: b => b.local) {
+    if band.local <= covered && band.local + band.height > covered {
+      covered = band.local + band.height
+    }
   }
   expect(covered >= 844)
   // And the first line of the book is on the band at the top, not blank paper.
-  let top = bands.filter(b => b.y == 0)
+  let top = bands.filter(b => b.spine == 0 && b.local == 0)
   expect(!top.isEmpty() && darkPixels(top[0].path) > 200)
 
   // And back: the page is laid out again, at the same chapter.
@@ -129,7 +131,7 @@ test "a new paper is another picture of the same column, not another column" {
   await sleep(600ms)
   await app.idle()
   app.expect("0%")
-  let night = scrollBands().filter(b => b.y == 0 && b.path.hasSuffix("-night.eqp"))
+  let night = scrollBands().filter(b => b.spine == 0 && b.local == 0 && b.path.hasSuffix("-night.eqp"))
   expect(!night.isEmpty())
   expect(lightPixels(night[0].path) > 200)
   lib.theme = "paper"
@@ -161,9 +163,9 @@ test "a chapter from the contents jumps in scroll mode" {
 
   // The window drawn is the one it landed on, not the one it left: chapter 3
   // is a third of the book, so its bands are past the first window's reach.
-  let far = scrollBands().filter(b => b.y >= 2900)
+  let far = scrollBands().filter(b => b.spine == 3)
   expect(!far.isEmpty())
-  if let nearest = far.min(key: b => b.y) {
+  if let nearest = far.min(key: b => b.local) {
     // And it has the book's text on it, not blank paper.
     expect(darkPixels(nearest.path) > 200)
   }
@@ -205,10 +207,11 @@ test "opening a book remembers where the reader is" {
 
 /// The pages the reader has written for a book, newest last: the file names
 /// say how each was laid out.
-/// One scroll band the reader wrote, and where it sits in the book's flow: the
-/// file name is "{book}-scroll-{y}-{height}-{width}-…".
+/// One scroll band the reader wrote: the file name is
+/// "{book}-scroll-b{chapter}-{offset}-{height}-{width}-…".
 struct BandFile {
-  y: float
+  spine: int
+  local: float
   height: float
   path: string
 }
@@ -221,7 +224,10 @@ fn scrollBands() -> [BandFile] {
     let parts = entry.name.split("-")
     if parts.count() >= 6 {
       out.push(BandFile(
-        y: parts[2].toFloat() ?? 0, height: parts[3].toFloat() ?? 0, path: entry.path,
+        spine: parts[2].trimPrefix("b").toInt() ?? 0,
+        local: parts[3].toFloat() ?? 0,
+        height: parts[4].toFloat() ?? 0,
+        path: entry.path,
       ))
     }
   }
@@ -334,8 +340,8 @@ test "the page cache goes when it outgrows its budget, and takes no other file" 
   let dir = fs.join([fs.appDir(), "pages"])
   try? fs.mkdirAll(dir)
   let keep = fs.join([dir, "keep-me.txt"])
-  let page = fs.join([dir, "测试书-0-scroll-0-512-390-v844-l24r24-20-s190-l16-m0-k0-w0-a0-r21-p0-fsans-paper.eqp"])
-  let part = fs.join([dir, "测试书-0-scroll-0-512-390-v844-l24r24-20-s190-l16-m0-k0-w0-a0-r21-p0-fsans-paper.eqp.part"])
+  let page = fs.join([dir, "测试书-0-scroll-b0-0-512-390-v844-l24r24-20-s190-l16-m0-k0-w0-a0-r21-p0-fsans-paper.eqp"])
+  let part = fs.join([dir, "测试书-0-scroll-b0-0-512-390-v844-l24r24-20-s190-l16-m0-k0-w0-a0-r21-p0-fsans-paper.eqp.part"])
   try? fs.writeText(keep, text: "not a page")
   try? fs.writeText(page, text: "EQP1, pretended")
   // A run that died mid-write leaves one of these: the engine renames into
