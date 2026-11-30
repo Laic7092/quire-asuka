@@ -269,6 +269,20 @@ void quire_flow_lease_free(uint64_t address) {
     quire_engine_free((EbEngine *)(uintptr_t)address);
 }
 
+// 预热一块带子里的图片：解码进缓存，不画。给 spawn 用 —— 读者停下来的
+// 时候问他下面那一两屏，等他滑到那里，画带子就只剩一次拷贝。返回真解了几
+// 张（缓存里已有的算 0），出错 -1。
+int32_t quire_flow_prefetch_lease(uint64_t address, float y, float height,
+                                  float scale) {
+    EbEngine *engine = (EbEngine *)(uintptr_t)address;
+    int32_t rc = -1;
+    if (engine != NULL) {
+        rc = eb_plain_scroll_prefetch(engine, y, height, scale);
+    }
+    quire_engine_free(engine);
+    return rc;
+}
+
 // 资源上限：单页像素、图片缓存字节（解码后的 RGBA）。默认 4096×4096 与
 // 24 MiB —— 一屏几张大图就把彼此挤出去了，上下滚一遍要重解一遍。
 int32_t quire_set_limits(EbEngine *engine, int64_t max_page_pixels,

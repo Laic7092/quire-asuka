@@ -138,3 +138,13 @@ test "the picture cache can be given more room than the engine's default" {
   // 不是这本书：说不出话，也不假装成了。
   expect(!engine.setLimits(none, maxPagePixels: 1, imageCacheBytes: 1))
 }
+
+test "warming a band is a question that answers 0 when there's nothing to decode" {
+  let id = openSample()
+  let _count = engine.beginScroll(id, 390, 844, engine.Margins(top: 0, right: 24, bottom: 0, left: 24), 1.0, 1.6)
+  // 这本样书没有插图：问得到，一张也不用解，不是错误。
+  expect(await engine.prefetch(id, 0, 844, 2.0) == 0)
+  expect(await engine.prefetch(id, 1200, 844 * 2, 2.0) == 0)
+  // 没有书就没有可预热的窗口，也是 0。
+  expect(await engine.prefetch(none, 0, 844, 2.0) == 0)
+}

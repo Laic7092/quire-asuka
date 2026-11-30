@@ -1335,6 +1335,16 @@ component Reader(book: lib.Book) {
 
     if !settled { return }
 
+    // 屏幕外那一两张图的解码放在这里，不在画带子的那一刻：读者停下来的这
+    // 一下，把前面（或后面）一两屏的图解进引擎的缓存。滑到那里时，画带子
+    // 只剩一次拷贝 —— 一块带子里的全屏图要解几十毫秒，而引擎一次只画一块，
+    // 那就是滑到插图那一屏时的那一顿。
+    if scrollDir < 0 {
+      let _warm = await engine.prefetch(engineId, content - viewHeight, viewHeight, scaleNow)
+    } else {
+      let _warm = await engine.prefetch(engineId, content + viewHeight, viewHeight * 2, scaleNow)
+    }
+
     // 量到读者前面去：下面那一两章的高度成了实测值，再往后的章起点就不再
     // 因为「前面某一章变高了」而挪动 —— 带子不改名，读者也不会在两帧之间
     // 被挪一下。排版在另一个线程上跑，主线程不等它。

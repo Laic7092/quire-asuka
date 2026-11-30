@@ -95,7 +95,7 @@ BookPage（原生位图视图）
 
 - 阅读页是应用的根层覆盖视图，不是系统 sheet；纸张覆盖状态栏区域。
 
-引擎按 ebook-engine **0.7.1** 的 C ABI 构建（`[c.prebuilt]` 的库里要有
+引擎按 ebook-engine **0.8.0** 的 C ABI 构建（`[c.prebuilt]` 的库里要有
 `eb_plain_metadata` / `eb_plain_selection_*` / `eb_plain_locator_*` /
 `eb_plain_new_book` / `eb_plain_scroll_index_*`，以及 postcard 面的
 `eb_request`）。0.4.0 把句柄改成了不透明
@@ -141,6 +141,7 @@ postcard 请求，并把答案拆成 Asuka 能一个字段一个字段读的句�
 - 带子只画一窗：手停下来（`paintTick`）才画视口外那一圈，滑行途中只画眼前这一块；磁盘上已有的带子不再重画（上一轮被取消的 `spawn` 会把它画完）。一窗的余量按方向给（`lib.room`）：往前多、往后少。
 - 读者下面的一两章会被提前实测（`measureAhead`，同样在后台线程）：章高一旦是实测值，它后面的章起点就不再挪动，带子不改名、不重画，读者也不会在两帧之间被挪一下。实测值仍然落在高度索引里，下次打开直接用。
 - 引擎的图片缓存默认 24 MiB，一屏几张大图会互相挤出去；打开书时按 64 MiB 设（`setLimits`）。
+- 图片的解码不在画带子的那一刻：手停下来时，把前面（或后面，看往哪边滑）一两屏的图先解进引擎的缓存（`engine.prefetch` → `eb_plain_scroll_prefetch`）。滑到插图那一屏时画带子只剩一次拷贝，所以不会先看见一块白纸。
 - 位图格式为 `EQP1`：12 字节头（宽、高）加 RGBA8 像素。像素不经过 Asuka 运行时。
 - `BookPage` 负责各平台的位图显示与点按事件。
 
@@ -213,7 +214,7 @@ legado-engine 负责在线书源的规则、JavaScript、cookie 与变量。
 .github/scripts/fetch-legado.sh linux-x64
 
 # 固定版本
-ENGINE_VERSION=v0.7.1 .github/scripts/fetch-engine.sh linux-x64
+ENGINE_VERSION=v0.8.0 .github/scripts/fetch-engine.sh linux-x64
 LEGADO_VERSION=v0.4.1 .github/scripts/fetch-legado.sh linux-x64
 ```
 
@@ -224,7 +225,7 @@ ebook-engine 的下载会校验 Release 中的 `SHA256SUMS`。需要从源码构
 .github/scripts/build-legado.sh linux-x64 ../legado-engine
 ```
 
-CI 通过 `ENGINE_VERSION` / `LEGADO_VERSION` 选择版本，现在钉在 `v0.7.1` / `v0.4.1`：
+CI 通过 `ENGINE_VERSION` / `LEGADO_VERSION` 选择版本，现在钉在 `v0.8.0` / `v0.4.1`：
 这本书的应用按 ebook-engine 的 C ABI 写（稳定位置、流式章节、高度索引、全文搜索），
 legado-engine 则提供 `legado_open` / `legado_search` / `legado_info` / `legado_toc` / `legado_content`
 这几个调用，0.3.0 又加了 `legado_download`（书源的文件，原样落盘）和 `legado_eval`
@@ -280,7 +281,7 @@ profile = "Quire Distribution"
 | `tests` | `mac_mini_m2`（Xcode 26.6） | 获取 `macos-arm64` 的两个引擎，运行 `asuka check`、`asuka test`、`asuka test lib` |
 | `ios-ipa` | 同上 | 获取 `ios-arm64` 的两个引擎，构建未签名设备 IPA，`dist/*-unsigned.ipa` 作为 build 的 artifact 下载 |
 
-接入步骤：在 Codemagic 里添加本仓库，它会读到 `codemagic.yaml`；自动构建还需在应用的 Webhooks 设置里建一个 webhook。只有 `.md` 改动的提交由 `when.changeset` 跳过。固定 Xcode 版本改 `definitions` 里的 `xcode`，固定引擎版本把 `ENGINE_VERSION` 写成 tag（如 `v0.7.1`）。
+接入步骤：在 Codemagic 里添加本仓库，它会读到 `codemagic.yaml`；自动构建还需在应用的 Webhooks 设置里建一个 webhook。只有 `.md` 改动的提交由 `when.changeset` 跳过。固定 Xcode 版本改 `definitions` 里的 `xcode`，固定引擎版本把 `ENGINE_VERSION` 写成 tag（如 `v0.8.0`）。
 
 安装方式：
 

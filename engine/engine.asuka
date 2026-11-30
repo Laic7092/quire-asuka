@@ -238,6 +238,11 @@ extern fn quire_flow_place_lease(address: UInt64, y: Float32) -> RawPlace
 /// Lays one chapter out through a lease: the height becomes measured, so the
 /// chapters after it stop moving.
 extern fn quire_flow_measure_lease(address: UInt64, spine: UInt32) -> Int32
+/// Decodes the pictures of one band into the cache without drawing it: the
+/// paint that would have waited for a decode is then a copy.
+extern fn quire_flow_prefetch_lease(
+  address: UInt64, y: Float32, height: Float32, scale: Float32,
+) -> Int32
 /// The engine's resource limits: one page's pixels, and the decoded pictures'
 /// bytes. A host whose screen holds several large pictures sets the second.
 extern fn quire_set_limits(engine: Engine?, maxPagePixels: Int64, imageCacheBytes: Int64) -> Int32
@@ -548,6 +553,21 @@ pub fn writeScrollIndex(id: Engine?, path: string) -> bool {
 pub fn readScrollIndex(id: Engine?, path: string) -> bool {
   if !isOpen(id) { return false }
   return eb_plain_scroll_index_read(id, path) == 1
+}
+
+/// Decodes the pictures of a flow window into the engine's picture cache, on
+/// another thread, without drawing anything.
+///
+/// One band is painted at a time, and a full-screen picture in it is tens of
+/// milliseconds of decode: that is the wait a reader feels when the book's
+/// illustration arrives, and the white band it leaves behind. Warmed while the
+/// hand is still, the paint is a copy. Returns how many pictures were actually
+/// decoded (one already cached counts as 0); -1 when there's nothing to ask.
+pub async fn prefetch(id: Engine?, y: float, height: float, scale: float) -> int {
+  if !isOpen(id) || height <= 0 { return 0 }
+  let lease = quire_engine_lease(id)
+  if lease == 0 { return 0 }
+  return int(await spawn { return quire_flow_prefetch_lease(lease, y, height, scale) })
 }
 
 /// The chapter a flow y falls in; -1 past the end or with no session.
