@@ -192,21 +192,17 @@ fn dropPagesFromAnotherEngine() {
 /// is a real Scroll and the engine owns the flow (chapter tops, seams), so a
 /// band is only ever a window onto it, never a row of a list.
 ///
-/// A band is *named* by its chapter and the offset inside it, and only
-/// *placed* by `y`: a chapter that gets laid out moves the chapters after it,
-/// and the same picture goes to a new place instead of being drawn again. That
-/// is the difference between a window that shifts and a window that jumps.
+/// A band is named by its place: "y:height" is the file. Reading the same
+/// stretch of the book again shows what is already there.
 struct ScrollTile {
-  /// "chapter:offset" — the content, which never moves inside its own chapter.
+  /// "y:height" — the place in the flow, which is the name of the file.
   key: string
-  /// The chapter, and the offset in it the band starts at.
-  spine: int
-  local: float
-  /// Where the band starts in the book's flow coordinates, now.
+  /// Where the band starts in the book's flow coordinates.
   y: float
   /// And where it sits in the Scroll (the page's top room included).
   top: float
   height: float
+  /// The picture to show: the band's text version, or its full one.
   path: string
 }
 
@@ -220,12 +216,18 @@ struct PageMark {
   h: float
 }
 
-/// One scroll band's file name: a slice of one chapter, named by the chapter and
-/// the offset in it, so the file outlives the chapter above it being laid out.
-fn slicePath(book: string, spine: int, local: float, height: float, width: float, viewHeight: float, insetLeft: float, insetRight: float, scale: float, tag: string) -> string {
+/// One scroll band's file name: where in the flow it starts and how tall it is,
+/// plus everything that went into its pixels (the type, the margins, the paper,
+/// the scale). A band is only the same picture at the very same name.
+///
+/// The phase is the last letter: `-t` is the band with its pictures left out
+/// (drawn in a few milliseconds, shown while the real ones decode), `-f` is the
+/// band. They are two files because the view is keyed by the band, and a new
+/// path on the same key swaps the picture instead of rebuilding the view.
+fn slicePath(book: string, y: float, height: float, width: float, viewHeight: float, insetLeft: float, insetRight: float, scale: float, tag: string, phase: string) -> string {
   return fs.join([
     pagesDir(),
-    "{book}-scroll-b{spine}-{local.int()}-{height.int()}-{width.int()}-v{viewHeight.int()}-l{insetLeft.int()}r{insetRight.int()}-{(scale * 10).int()}-{tag}.eqp",
+    "{book}-scroll-{y.int()}-{height.int()}-{width.int()}-v{viewHeight.int()}-l{insetLeft.int()}r{insetRight.int()}-{(scale * 10).int()}-{tag}{phase}.eqp",
   ])
 }
 
@@ -308,17 +310,10 @@ component Reader(book: lib.Book) {
   /// changes about what the tree shows, so it is the state; the position
   /// itself is `scrollAt`, written every frame without a rebuild.
   state windowBucket = 0
-  /// The way the reader is going: 1 down, -1 up, 0 before the first move. A
-  /// window keeps its room ahead of the reader, not behind, so this is part
-  /// of what it asks the column for.
-  state scrollDir = 0
-  /// Bumped once the hand has been still for a moment. Bands are drawn then:
-  /// a fling that crosses a tile every 80 ms would have every pass cancelled
-  /// before it finished, and the engine paints one band at a time.
-  state paintTick = 0
-  /// The tick the bands on screen were drawn for. A pass that only follows a
-  /// tile crossing shows what is already on disk and waits for the next one.
-  state paintedTick = 0
+  /// Bumped when the reader is moved by something other than a finger — a jump,
+  /// a bookmark, a saved place. A jump inside the same tile bucket changes
+  /// nothing else, and the window there has to be built.
+  state passTick = 0
   /// The column as it was last laid out: the type, the margins and the view's
   /// size — never the paper. A new paper is another picture of the same
   /// column, so it must not lay the column out again.
@@ -647,7 +642,6 @@ component Reader(book: lib.Book) {
       columnReady = false
       scrollAt = 0.0
       windowBucket = 0
-      scrollDir = 0
       tiles = []
     } else {
       let count = engine.chapterCount(engineId)
@@ -802,8 +796,8 @@ component Reader(book: lib.Book) {
     shownPercent = percentAt(target)
     scrollTarget = target
     scrollTick += 1
-    // 一次跳转不是滑行：到哪儿就在哪儿画满一窗，不等手停下来。
-    paintTick += 1
+    // 一次跳转不是滑行：到哪儿就在哪儿把那一窗建起来，不等别的什么。
+    passTick += 1
     placeTick += 1
   }
 
@@ -877,33 +871,6 @@ component Reader(book: lib.Book) {
     let height = if frame.height < 512 { frame.height } else { 512.0 }
     let capped = if height < cap { height } else { cap }
     return if capped < 256 { 256.0 } else { capped }
-  }
-
-  /// The bands the column needs around the one showing: a band or two of room,
-  /// more of it ahead of the reader than behind (`lib.room`).
-  ///
-  /// They sit on tile boundaries *inside each chapter*, so a band is named by
-  /// content that doesn't move. The chapters come from the engine, whose flow
-  /// coordinates are the only place the tops are known; asking is one lease
-  /// question on a worker, not one per band.
-  async fn windowTiles(offset: float) -> [ScrollTile] {
-    var content = offset - scrollTopPad
-    if content < 0 { content = 0 }
-    if content > scrollHeight { content = scrollHeight }
-    let space = lib.room(scrollTile, scrollDir)
-    var from = content - space.before
-    if from < 0 { from = 0 }
-    let spans = (await engine.flowWindow(engineId, from, content + frame.height + space.after - from)).map(
-      c => lib.Span(spine: c.spine, top: c.top, height: c.height),
-    )
-    var out: [ScrollTile] = []
-    for tile in lib.tiles(spans, content: content, viewHeight: frame.height, tile: scrollTile, before: space.before, after: space.after) {
-      out.push(ScrollTile(
-        key: tile.key(), spine: tile.spine, local: tile.local,
-        y: tile.y, top: scrollTopPad + tile.y, height: tile.height, path: "",
-      ))
-    }
-    return out
   }
 
   fn savePlace() {
@@ -1218,19 +1185,23 @@ component Reader(book: lib.Book) {
     return (p * 100).int()
   }
 
-  // The bands around the reader. One band is a few milliseconds now that the
-  // engine paints only what's in it, so a window is filled band by band: what
-  // is already on disk shows before anything new is drawn, and each new band
-  // shows as soon as it lands, nearest the reader first.
+  // The bands around the reader, drawn in two passes.
   //
-  // Two things keep that from working against itself. A pass that only follows
-  // a tile crossing does not draw the room around the reader — a fling throws
-  // that away before the paint lands, and the engine paints one band at a
-  // time, so a band nobody sees delays the one under the finger. Those wait for
-  // `paintTick`, which a still hand bumps. And a band that already exists on
-  // disk is shown, not drawn again: a pass cancelled mid-window leaves its
-  // `spawn` painting, and that paint finishes the band for the next pass.
-  task("{windowBucket}:{columnReady}:{scrollHeight.int()}:{scrollTile.int()}:{frame.width.int()}:{frame.height.int()}:{fileTag()}:{paintTick}:{scrollDir}") {
+  // A band is a window onto the engine's flow, and the engine paints one at a
+  // time. Letters are a few milliseconds; a picture inside the band is tens of
+  // them, and until that decode finishes the band does not exist at all — which
+  // is the white tile a fling shows. So a band has two versions: one without
+  // its pictures, drawn first and shown at once, and the full one that replaces
+  // it in place when the pictures are ready. The reader sees where he is, and
+  // the pictures arrive on top of it.
+  //
+  // Nothing here waits for the hand to stop. A pass follows every tile
+  // crossing, fills the whole window (nearest the reader first, the room on
+  // both sides included) and, before each band it starts, cancels whatever is
+  // still being painted for the place the reader has already left: the engine
+  // drops that band in front of its next picture instead of finishing a band
+  // nobody will see.
+  task("{windowBucket}:{columnReady}:{scrollHeight.int()}:{scrollTile.int()}:{frame.width.int()}:{frame.height.int()}:{fileTag()}:{passTick}") {
     if library.mode != "scroll" || !columnReady || scrollHeight <= 0 { return }
 
     // Now and then, while the reader moves: one session writes a band every
@@ -1250,40 +1221,43 @@ component Reader(book: lib.Book) {
     let paper = lib.rgbaOf(palette.paper)
     let tag = fileTag()
 
-    fn fileOf(tile: ScrollTile) -> string {
+    fn fileOf(at: float, tall: float, phase: string) -> string {
       return slicePath(
-        book: bookId, spine: tile.spine, local: tile.local, height: tile.height,
+        book: bookId, y: at, height: tall,
         width: frame.width, viewHeight: viewHeight,
         insetLeft: left, insetRight: right,
-        scale: scaleNow, tag: tag,
+        scale: scaleNow, tag: tag, phase: phase,
       )
     }
 
-    // What the column already has — the last window's bands, or an earlier
-    // pass over this part of the book — is shown at once, before any drawing.
-    // A band's file name carries everything that went into it: the type, the
-    // margins, and the paper. So a band is only the same picture at the very
-    // same name; a band kept under another paper would show the old paper on
-    // the new screen until the reader scrolled it off.
-    let old = tiles
+    let content = contentY()
+    let window = lib.bands(
+      content: content, viewHeight: viewHeight, tile: scrollTile,
+      total: scrollHeight, overscan: scrollTile,
+    )
+
+    // What the column already has — the last window's bands, or an earlier pass
+    // over this part of the book — shows at once, in whichever version it has.
     var next: [ScrollTile] = []
-    for tile in await windowTiles(scrollAt) {
-      let file = fileOf(tile)
+    for band in window {
+      let full = fileOf(band.y, band.height, "-f")
       var path = ""
-      if old.any(seen => seen.path == file) {
-        // The last window's band, unchanged: no stat needed.
-        path = file
-      } else if fs.exists(file) {
-        // An earlier pass over this part of the book, under this same paper.
-        path = file
+      if fs.exists(full) {
+        path = full
+      } else {
+        let text = fileOf(band.y, band.height, "-t")
+        if fs.exists(text) { path = text }
       }
-      next.push(ScrollTile(key: tile.key, spine: tile.spine, local: tile.local, y: tile.y, top: tile.top, height: tile.height, path: path))
+      next.push(ScrollTile(
+        key: band.key(), y: band.y, top: scrollTopPad + band.y,
+        height: band.height, path: path,
+      ))
     }
     // Nothing new on screen: don't hand the view tree the same list again.
-    var changed = next.count() != old.count()
+    var changed = next.count() != tiles.count()
     if !changed {
       for i in 0..<next.count() {
-        if next[i].key != old[i].key || next[i].path != old[i].path {
+        if next[i].key != tiles[i].key || next[i].path != tiles[i].path {
           changed = true
           break
         }
@@ -1292,86 +1266,65 @@ component Reader(book: lib.Book) {
     if changed { tiles = next }
     if next.any(t => !t.path.isEmpty()) { announceReady() }
 
-    // 手停下来这一轮才是「画一窗」的那一轮。
-    let settled = paintTick != paintedTick
-    if settled { paintedTick = paintTick }
-
     // Nearest the reader first: the visible screen, then the room around it.
-    let content = contentY()
     var order: [int] = []
     for i in 0..<next.count() { order.push(i) }
     order = order.sorted(key: i => (next[i].y - content).abs())
 
+    // First pass: the text of every band that has nothing on disk. A few
+    // milliseconds a band, so the window is filled before the pictures of any
+    // of them are ready — that is what keeps a fling off white paper.
     for i in order {
       if !next[i].path.isEmpty() { continue }
       let tile = next[i]
-      let file = fileOf(tile)
-      // 滑行途中只画读者正看着的那一块：一窗的余量是给停下来的那一下的。
-      let onScreen = tile.y < content + viewHeight && tile.y + tile.height > content
-      if !settled && !onScreen { continue }
-      // The last pass may have finished this very band: a cancelled task's
-      // `spawn` still runs, and it paints behind the same lock this would.
-      if fs.exists(file) {
-        next[i] = ScrollTile(key: tile.key, spine: tile.spine, local: tile.local, y: tile.y, top: tile.top, height: tile.height, path: file)
-        tiles = next
-        continue
-      }
-      // A band is laid out and rasterized off the main thread: a screenful
-      // takes long enough to show as a hitch while the finger is scrolling.
-      let _drawn = await engine.renderBand(
+      let text = fileOf(tile.y, tile.height, "-t")
+      // The reader has moved on: a band still being painted for the old place
+      // stops in front of its next picture instead of holding the engine.
+      engine.cancelBand(id)
+      let rc = await engine.renderBand(
         id: id, y: tile.y, height: tile.height, scale: scaleNow,
-        ink: ink, paper: paper, bold: false, path: file,
+        ink: ink, paper: paper, bold: false, skipImages: true, path: text,
       )
-      // The paper can change while a band is being drawn. That band belongs
-      // to the screen the reader has already left: the task that follows the
-      // new paper draws it again, so this pass must not put it back.
+      // The paper can change while a band is being drawn: that band belongs to
+      // the screen the reader has left, and the pass for the new paper draws it.
       if tag != fileTag() { return }
-      if fs.exists(file) {
-        next[i] = ScrollTile(key: tile.key, spine: tile.spine, local: tile.local, y: tile.y, top: tile.top, height: tile.height, path: file)
-        tiles = next
-        announceReady()
-      }
+      // -3: cancelled, someone else's pass owns this place now.
+      if rc != 0 { continue }
+      next[i] = ScrollTile(key: tile.key, y: tile.y, top: tile.top, height: tile.height, path: text)
+      tiles = next
+      announceReady()
     }
 
-    if !settled { return }
-
-    // 屏幕外那一两张图的解码放在这里，不在画带子的那一刻：读者停下来的这
-    // 一下，把前面（或后面）一两屏的图解进引擎的缓存。滑到那里时，画带子
-    // 只剩一次拷贝 —— 一块带子里的全屏图要解几十毫秒，而引擎一次只画一块，
-    // 那就是滑到插图那一屏时的那一顿。
-    if scrollDir < 0 {
-      let _warm = await engine.prefetch(engineId, content - viewHeight, viewHeight, scaleNow)
-    } else {
-      let _warm = await engine.prefetch(engineId, content + viewHeight, viewHeight * 2, scaleNow)
-    }
-
-    // 量到读者前面去：下面那一两章的高度成了实测值，再往后的章起点就不再
-    // 因为「前面某一章变高了」而挪动 —— 带子不改名，读者也不会在两帧之间
-    // 被挪一下。排版在另一个线程上跑，主线程不等它。
-    let at = hereChapter - windowBase
-    let count = engine.chapterCount(id)
-    if at >= 0 && at < count {
-      let _ahead = await engine.measureAhead(id, at + 1)
-      if at + 2 < count { let _further = await engine.measureAhead(id, at + 2) }
+    // Second pass: the pictures. The full version replaces the band's text
+    // version in place — the view is keyed by the band, so only the picture
+    // swaps, and there is no moment in between with paper on it.
+    for i in order {
+      let tile = next[i]
+      let full = fileOf(tile.y, tile.height, "-f")
+      if fs.exists(full) { continue }
+      engine.cancelBand(id)
+      let rc = await engine.renderBand(
+        id: id, y: tile.y, height: tile.height, scale: scaleNow,
+        ink: ink, paper: paper, bold: false, skipImages: false, path: full,
+      )
+      if tag != fileTag() { return }
+      if rc != 0 { continue }
+      // The text version has done its job; keeping it would double every band
+      // on disk for a picture nothing shows any more.
+      let text = fileOf(tile.y, tile.height, "-t")
+      if fs.exists(text) { try? fs.remove(text) }
+      next[i] = ScrollTile(key: tile.key, y: tile.y, top: tile.top, height: tile.height, path: full)
+      tiles = next
+      announceReady()
     }
 
     // Laying these bands out measured the chapters they touch: the column's
     // height is more true than it was, and the place the reader asked for now
     // has a measured top to land on. Both follow from the same pass, in this
-    // order — the new total first, then the place inside it. A total that
-    // moved renames every band below the chapter that measured it, so that
-    // window is drawn again, on this pass's terms.
-    if refreshColumn() { paintTick += 1 }
+    // order — the new total first, then the place inside it. A total that moved
+    // changes this task's key, so the bands it renamed are built again.
+    refreshColumn()
     settleAnchor()
-  }
-
-  // 手停下来了：同一个窗户安静这么久，就把这一窗缺的带子画出来。滚动每跨
-  // 过一块就重启它，所以滑行途中它什么也不做。（换纸、换字也算一次：那一窗
-  // 的带子都换了名字，值得画一满窗。）
-  task("{windowBucket}:{columnReady}:{fileTag()}") {
-    if library.mode != "scroll" || !columnReady || scrollHeight <= 0 { return }
-    await sleep(120ms)
-    paintTick += 1
   }
 
   // 读者在哪一章、章内几分之几、全书几分之几：跟着滚动的每一块跑一次，不在
@@ -1668,7 +1621,6 @@ component Reader(book: lib.Book) {
       scrollHeight = 0
       scrollAt = 0.0
       windowBucket = 0
-      scrollDir = 0
       tiles = []
       lastColumn = ""
     }
@@ -2036,8 +1988,6 @@ component Reader(book: lib.Book) {
             // the percent — is asked from a task, off this frame.
             let bucket = windowBucketOf(y)
             if bucket != windowBucket {
-              let way = if bucket > windowBucket { 1 } else { -1 }
-              if way != scrollDir { scrollDir = way }
               windowBucket = bucket
               // Once a band, not once a frame: a session is measured in
               // minutes, and this is the first write that rebuilds anything.

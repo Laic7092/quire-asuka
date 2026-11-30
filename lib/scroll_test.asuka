@@ -1,31 +1,11 @@
-// A scroll window's coverage, and the names of the bands it asks for: they
-// cover the viewport, sit on tile boundaries inside each chapter (so a small
-// scroll reuses them), and stay inside the book. These are the properties that
-// decide whether a fling lands on text or on blank paper, so they're tested
-// without the engine.
-
-/// Chapters as the engine gives them: no gaps, `top` is the sum before it.
-fn column(heights: [float]) -> [Span] {
-  var out: [Span] = []
-  var top = 0.0
-  for (i, height) in heights.enumerated() {
-    out.push(Span(spine: i, top: top, height: height))
-    top += height
-  }
-  return out
-}
-
-/// 20 chapters of a screen each: a column where every chapter is taller than a
-/// band.
-fn tall() -> [Span] {
-  var heights: [float] = []
-  for _ in 0..<20 { heights.push(844.0) }
-  return column(heights)
-}
+// A scroll window's coverage: the bands it asks for always cover the viewport,
+// sit on tile boundaries (so a small scroll reuses them), and stay inside the
+// book. These are the properties that decide whether a fling lands on text or
+// on blank paper, so they're tested without the engine.
 
 test "a window's bands cover the whole viewport" {
   let content = 1000.0
-  let window = tiles(tall(), content: content, viewHeight: 844, tile: 512, before: 512, after: 512)
+  let window = bands(content: content, viewHeight: 844, tile: 512, total: 20000, overscan: 1024)
   expect(!window.isEmpty())
   expect(window[0].y <= content)
   expect(covers(window, content, 844))
@@ -35,109 +15,76 @@ test "a window's bands cover the whole viewport" {
 
 test "bands sit on tile boundaries, so a small scroll keeps them" {
   let tile = 512.0
-  let window = tiles(tall(), content: 3000, viewHeight: 844, tile: tile, before: 512, after: 512)
+  let window = bands(content: 3000, viewHeight: 844, tile: tile, total: 20000, overscan: 1024)
   for band in window {
-    // local / tile is a whole number: the same band is the same file again.
-    let k = (band.local / tile).int()
-    expect(float(k) * tile == band.local)
+    // y / tile is a whole number: the same band is the same file again.
+    let k = (band.y / tile).int()
+    expect(float(k) * tile == band.y)
     expect(band.height <= tile)
   }
   // And the same window twice is the same bands.
-  let again = tiles(tall(), content: 3000, viewHeight: 844, tile: tile, before: 512, after: 512)
+  let again = bands(content: 3000, viewHeight: 844, tile: tile, total: 20000, overscan: 1024)
   expect(again.count() == window.count())
   for (i, band) in window.enumerated() {
     expect(band.key() == again[i].key())
   }
 }
 
-test "a band never crosses a chapter, and a name is a chapter's word" {
-  // Chapters of 700: shorter than two bands, longer than one — so the second
-  // band of each chapter is the remainder, not the next chapter's head.
-  let heights = [700.0, 700.0, 700.0, 700.0]
-  let window = tiles(column(heights), content: 0, viewHeight: 844, tile: 512, before: 0, after: 512)
-  for band in window {
-    let chapter = heights[band.spine]
-    expect(band.local + band.height <= chapter)
-    expect(band.key() == "{band.spine}:{band.local.int()}")
-  }
-  expect(covers(window, 0, 844))
-}
-
-test "a chapter laid out leaves the bands after it named the same" {
-  // 前三章估得短，实测之后每章都长了一屏：下面的章整体下移。
-  let beforeMeasured = column([844.0, 844.0, 844.0, 844.0])
-  let afterMeasured = column([1688.0, 1688.0, 1688.0, 1688.0])
-  let early = tiles(beforeMeasured, content: 3 * 844, viewHeight: 844, tile: 512, before: 0, after: 0)
-  let late = tiles(afterMeasured, content: 3 * 1688, viewHeight: 844, tile: 512, before: 0, after: 0)
-  // 最后一章的内容没变，它的带子名也没变 —— 变的是它现在落在哪儿。
-  let earlyLast = early.filter(b => b.spine == 3)
-  let lateLast = late.filter(b => b.spine == 3)
-  expect(!earlyLast.isEmpty())
-  expect(earlyLast[0].key() == lateLast[0].key())
-  expect(lateLast[0].y > earlyLast[0].y)
-  // 而且同一章的第一块永远从章首开始。
-  expect(lateLast[0].local == 0)
-  expect(lateLast[0].y == afterMeasured[3].top)
-}
-
 test "a fling asks for where it lands, not for where it started" {
   let content = 15000.0
-  let window = tiles(tall(), content: content, viewHeight: 844, tile: 512, before: 512, after: 512)
-  // Nothing above the room it keeps: a far jump must not draw the old place.
+  let window = bands(content: content, viewHeight: 844, tile: 512, total: 20000, overscan: 1024)
+  // Nothing above the overscan line: a far jump must not draw the old place.
   for band in window {
-    expect(band.y + band.height > content - 512)
+    expect(band.y + band.height > content - 1024)
   }
   expect(covers(window, content, 844))
 }
 
-test "the room leans the way the reader is going" {
-  let down = room(512, 1)
-  let still = room(512, 0)
-  let up = room(512, -1)
-  // Going down: a hair behind, a tile and a half ahead.
-  expect(down.before < still.before)
-  expect(down.after > still.after)
-  // Going up, the other way around.
-  expect(up.before > still.before)
-  expect(up.after < still.after)
-  // Either way the window covers the screen, and then some.
-  for dir in [1, 0, -1] {
-    let place = room(512, dir)
-    let window = tiles(tall(), content: 5000, viewHeight: 844, tile: 512, before: place.before, after: place.after)
-    expect(covers(window, 5000, 844))
-  }
-  // Going down buys more room ahead than going up does: that band is the one
-  // the flick is about to need.
-  expect(down.after > up.after)
-  expect(up.before > down.before)
-}
-
 test "the end of the book clamps instead of going past it" {
-  let window = tiles(tall(), content: 16000, viewHeight: 844, tile: 512, before: 512, after: 512)
+  let total = 20000.0
+  let window = bands(content: 19990, viewHeight: 844, tile: 512, total: total, overscan: 1024)
   expect(!window.isEmpty())
   let last = window[window.count() - 1]
-  // 全书 20 章 × 844 = 16880：最后一块正好停在卷尾。
-  expect(last.y + last.height == 16880.0)
+  expect(last.y + last.height == total)
   expect(last.height > 0)
   expect(last.height <= 512)
 }
 
 test "a book shorter than one band still covers its window" {
-  let window = tiles(column([300.0]), content: 0, viewHeight: 400, tile: 512, before: 512, after: 512)
+  let window = bands(content: 0, viewHeight: 400, tile: 512, total: 300, overscan: 512)
   expect(window.count() == 1)
   expect(window[0].y == 0)
   expect(window[0].height == 300)
   expect(covers(window, 0, 300))
 }
 
-test "a chapter that laid out to nothing takes no room and draws nothing" {
-  let window = tiles(column([844.0, 0.0, 844.0]), content: 0, viewHeight: 844, tile: 512, before: 0, after: 0)
-  expect(!window.any(b => b.spine == 1))
-  // 后面的章接着上一章的末尾，中间没有一条白缝。
-  expect(covers(window, 0, 844))
+test "no column, no bands" {
+  expect(bands(content: 0, viewHeight: 844, tile: 512, total: 0, overscan: 1024).isEmpty())
+  expect(bands(content: 0, viewHeight: 844, tile: 0, total: 20000, overscan: 1024).isEmpty())
 }
 
-test "no column, no bands" {
-  expect(tiles([], content: 0, viewHeight: 844, tile: 512, before: 512, after: 512).isEmpty())
-  expect(tiles(tall(), content: 0, viewHeight: 844, tile: 0, before: 512, after: 512).isEmpty())
+test "a band's name is its place, so reading it again draws nothing" {
+  let tile = 512.0
+  let first = bands(content: 5000, viewHeight: 844, tile: tile, total: 40000, overscan: 1024)
+  // Same place, later: the same names. A band that is already on disk is shown,
+  // not drawn again.
+  let again = bands(content: 5000, viewHeight: 844, tile: tile, total: 40000, overscan: 1024)
+  expect(first.count() == again.count())
+  for (i, band) in first.enumerated() {
+    expect(band.key() == again[i].key())
+  }
+  // A band on screen is one of them: the window isn't only overscan.
+  expect(first.any(band => band.y <= 5000 && band.y + band.height > 5000))
+}
+
+test "the total growing only renames the band it lands in" {
+  // The estimate of the last chapters gets measured while the reader scrolls:
+  // the column's total grows. Bands are cut from `y` upward, so only the last
+  // one changes height — the ones the reader is looking at keep their names.
+  let tile = 512.0
+  let before = bands(content: 1000, viewHeight: 844, tile: tile, total: 5000, overscan: 1024)
+  let after = bands(content: 1000, viewHeight: 844, tile: tile, total: 7000, overscan: 1024)
+  expect(before[0].key() == after[0].key())
+  expect(before.count() <= after.count())
+  expect(covers(after, 1000, 844))
 }

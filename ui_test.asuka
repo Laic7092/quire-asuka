@@ -89,22 +89,24 @@ test "a book scrolls, and switches back to pages" {
   app.expect("0%")
   app.expectNo("下一章")
   // The bands are the engine's, written where the native view reads them, and
-  // named by the chapter and the offset in it (a band never crosses a chapter),
-  // so a chapter laid out later moves them without renaming them.
+  // named by their place in the flow — the whole window, room included, is
+  // covered, so there is no paper between them.
   let bands = scrollBands()
   expect(!bands.isEmpty())
-  expect(bands.any(b => b.spine == 0 && b.local == 0))
-  // 停下来之后，眼前这一屏是被画满的：窗口留的余量不是给纸上留的缝。
+  expect(bands.any(b => b.y == 0))
   var covered = 0.0
-  for band in bands.filter(b => b.spine == 0).sorted(key: b => b.local) {
-    if band.local <= covered && band.local + band.height > covered {
-      covered = band.local + band.height
+  for band in bands.sorted(key: b => b.y) {
+    if band.y <= covered && band.y + band.height > covered {
+      covered = band.y + band.height
     }
   }
   expect(covered >= 844)
   // And the first line of the book is on the band at the top, not blank paper.
-  let top = bands.filter(b => b.spine == 0 && b.local == 0)
+  let top = bands.filter(b => b.y == 0)
   expect(!top.isEmpty() && darkPixels(top[0].path) > 200)
+  // 窗口是两版画出来的：先字（-t）后完整（-f）。停手之后完整版都在，
+  // 文字版已经被换掉、删掉 —— 一块带子只留一张图。
+  expect(bands.any(b => b.path.hasSuffix("-f.eqp")))
 
   // And back: the page is laid out again, at the same chapter.
   lib.mode = "page"
@@ -122,7 +124,7 @@ test "a new paper is another picture of the same column, not another column" {
   await app.idle()
   await sleep(600ms)
   await app.idle()
-  expect(scrollBands().any(b => b.path.hasSuffix("-paper.eqp")))
+  expect(scrollBands().any(b => b.path.hasSuffix("-paper-f.eqp")))
 
   // The paper changes: the reader stays where it was, and the bands it shows
   // are drawn again — in the night's light ink, not relabelled paper.
@@ -131,7 +133,7 @@ test "a new paper is another picture of the same column, not another column" {
   await sleep(600ms)
   await app.idle()
   app.expect("0%")
-  let night = scrollBands().filter(b => b.spine == 0 && b.local == 0 && b.path.hasSuffix("-night.eqp"))
+  let night = scrollBands().filter(b => b.y == 0 && b.path.hasSuffix("-night-f.eqp"))
   expect(!night.isEmpty())
   expect(lightPixels(night[0].path) > 200)
   lib.theme = "paper"
@@ -146,6 +148,8 @@ test "a chapter from the contents jumps in scroll mode" {
   await app.idle()
   await sleep(600ms)
   await app.idle()
+  // 打开时画的那一窗到哪为止：跳过去之后的带子必须在这之后。
+  let reach = (scrollBands().max(key: b => b.y)?.y ?? 0.0) + 844
 
   // 目录 opens at the reader's chapter; picking another one is a place in
   // the column, so the reader is there without the page being laid out again.
@@ -162,10 +166,10 @@ test "a chapter from the contents jumps in scroll mode" {
   expect(reading.percent < 0.05)
 
   // The window drawn is the one it landed on, not the one it left: chapter 3
-  // is a third of the book, so its bands are past the first window's reach.
-  let far = scrollBands().filter(b => b.spine == 3)
+  // is well past the first window, so the bands it wrote are past its reach.
+  let far = scrollBands().filter(b => b.y > reach)
   expect(!far.isEmpty())
-  if let nearest = far.min(key: b => b.local) {
+  if let nearest = far.min(key: b => b.y) {
     // And it has the book's text on it, not blank paper.
     expect(darkPixels(nearest.path) > 200)
   }
@@ -208,10 +212,9 @@ test "opening a book remembers where the reader is" {
 /// The pages the reader has written for a book, newest last: the file names
 /// say how each was laid out.
 /// One scroll band the reader wrote: the file name is
-/// "{book}-scroll-b{chapter}-{offset}-{height}-{width}-…".
+/// "{book}-scroll-{y}-{height}-{width}-…-{phase}.eqp".
 struct BandFile {
-  spine: int
-  local: float
+  y: float
   height: float
   path: string
 }
@@ -224,9 +227,8 @@ fn scrollBands() -> [BandFile] {
     let parts = entry.name.split("-")
     if parts.count() >= 6 {
       out.push(BandFile(
-        spine: parts[2].trimPrefix("b").toInt() ?? 0,
-        local: parts[3].toFloat() ?? 0,
-        height: parts[4].toFloat() ?? 0,
+        y: parts[2].toFloat() ?? 0,
+        height: parts[3].toFloat() ?? 0,
         path: entry.path,
       ))
     }
@@ -340,8 +342,8 @@ test "the page cache goes when it outgrows its budget, and takes no other file" 
   let dir = fs.join([fs.appDir(), "pages"])
   try? fs.mkdirAll(dir)
   let keep = fs.join([dir, "keep-me.txt"])
-  let page = fs.join([dir, "测试书-0-scroll-b0-0-512-390-v844-l24r24-20-s190-l16-m0-k0-w0-a0-r21-p0-fsans-paper.eqp"])
-  let part = fs.join([dir, "测试书-0-scroll-b0-0-512-390-v844-l24r24-20-s190-l16-m0-k0-w0-a0-r21-p0-fsans-paper.eqp.part"])
+  let page = fs.join([dir, "测试书-0-scroll-0-512-390-v844-l24r24-20-s190-l16-m0-k0-w0-a0-r21-p0-fsans-paper-f.eqp"])
+  let part = fs.join([dir, "测试书-0-scroll-0-512-390-v844-l24r24-20-s190-l16-m0-k0-w0-a0-r21-p0-fsans-paper-f.eqp.part"])
   try? fs.writeText(keep, text: "not a page")
   try? fs.writeText(page, text: "EQP1, pretended")
   // A run that died mid-write leaves one of these: the engine renames into

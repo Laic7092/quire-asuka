@@ -115,21 +115,35 @@ test "the reader's place comes back in one question: chapter, fraction, percent,
   expect(head.within < 0.01)
 }
 
-test "laying a chapter out ahead moves the tops below it, and only them" {
+test "a band can be drawn without its pictures and then completed" {
   let id = openSample()
-  let count = engine.beginScroll(id, 390, 844, engine.Margins(top: 0, right: 24, bottom: 0, left: 24), 1.0, 1.6)
-  expect(count > 3)
-  // 只量第 0 章：第 2、3 章的起点还是估计值。
-  let first = engine.flowChapter(id, 0)
-  let ahead = engine.flowChapter(id, 2)
-  let measured = await engine.measureAhead(id, 1)
-  expect(measured)
-  // 第 1 章量过之后，第 2 章的起点就是第 0、1 两章高度之和。
-  let second = engine.flowChapter(id, 1)
-  let now = engine.flowChapter(id, 2)
-  expect((now.top - (first.top + first.height + second.height)).abs() < 0.01)
-  // 提前量的正是这一下：没有它，读者滚到那里时才量，那时挪的是一屏已经画好的图。
-  expect(ahead.top >= 0)
+  let _count = engine.beginScroll(id, 390, 844, engine.Margins(top: 0, right: 24, bottom: 0, left: 24), 1.0, 1.6)
+  let text = fs.join([fs.appDir(), "scroll-band-text.eqp"])
+  let full = fs.join([fs.appDir(), "scroll-band-full.eqp"])
+  try? fs.remove(text)
+  try? fs.remove(full)
+  let ink = lib.rgbaOf(lib.paletteFor("paper").ink)
+  let paper = lib.rgbaOf(lib.paletteFor("paper").paper)
+
+  // 第一版只画字：几毫秒，可以立刻上屏。
+  let first = await engine.renderBand(id, 0, 844, 2.0, ink, paper, false, true, text)
+  expect(first == 0)
+  expect(fs.exists(text))
+  // 第二版是完整的同一块：同样的位置、同样的尺寸，直接替换。
+  engine.cancelBand(id)
+  let second = await engine.renderBand(id, 0, 844, 2.0, ink, paper, false, false, full)
+  expect(second == 0)
+  expect(fs.exists(full))
+  let a = try? fs.read(text)
+  let b = try? fs.read(full)
+  expect((a?.count() ?? 0) > 12)
+  // 样书没有插图：两版逐字节相同，所以「先字后图」对纯文字的一页不做第二次功。
+  expect((a?.count() ?? 0) == (b?.count() ?? 0))
+
+  // 没有书就没有带子，也不是 0（0 是「画好了」）。
+  expect(await engine.renderBand(none, 0, 844, 2.0, ink, paper, false, true, text) != 0)
+  try? fs.remove(text)
+  try? fs.remove(full)
 }
 
 test "the picture cache can be given more room than the engine's default" {
@@ -139,12 +153,20 @@ test "the picture cache can be given more room than the engine's default" {
   expect(!engine.setLimits(none, maxPagePixels: 1, imageCacheBytes: 1))
 }
 
-test "warming a band is a question that answers 0 when there's nothing to decode" {
+test "cancelling a band that isn't being drawn changes nothing" {
   let id = openSample()
   let _count = engine.beginScroll(id, 390, 844, engine.Margins(top: 0, right: 24, bottom: 0, left: 24), 1.0, 1.6)
-  // 这本样书没有插图：问得到，一张也不用解，不是错误。
-  expect(await engine.prefetch(id, 0, 844, 2.0) == 0)
-  expect(await engine.prefetch(id, 1200, 844 * 2, 2.0) == 0)
-  // 没有书就没有可预热的窗口，也是 0。
-  expect(await engine.prefetch(none, 0, 844, 2.0) == 0)
+  // 换代是「下一次别再画旧的那块」，不是「以后都别画」：换代之后照样画得出来。
+  engine.cancelBand(id)
+  engine.cancelBand(none)
+  let file = fs.join([fs.appDir(), "scroll-after-cancel.eqp"])
+  try? fs.remove(file)
+  let rc = await engine.renderBand(
+    id, 0, 400, 2.0,
+    lib.rgbaOf(lib.paletteFor("paper").ink), lib.rgbaOf(lib.paletteFor("paper").paper),
+    false, false, file,
+  )
+  expect(rc == 0)
+  expect(fs.exists(file))
+  try? fs.remove(file)
 }

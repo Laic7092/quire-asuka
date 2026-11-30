@@ -3,94 +3,48 @@
 // decides whether a fling lands on paper or on text — is tested without a
 // device.
 
-/// One chapter's span in the column: where it starts and how tall it is.
-/// Heights are measured for the chapters the reader has reached and estimated
-/// for the ones after.
-pub struct Span {
-  pub spine: int
-  pub top: float
-  pub height: float
+/// One band of the flow: where it starts, and how tall it is. The engine draws
+/// a band, and a band may cross a chapter inside one (it keeps the seam in
+/// line), so a band never splits at a chapter end.
+pub struct Band {
+  y: float
+  height: float
+
+  /// A band's name: the place in the flow is the place in the file. Reading
+  /// the same stretch of the book again draws nothing.
+  pub fn key() -> string = "{y.int()}:{height.int()}"
 }
 
-/// One band of the flow, named by the chapter it belongs to and the offset
-/// inside it (`spine` / `local`), and placed where that content sits in the
-/// column right now (`y`).
-///
-/// The two are separate on purpose. A chapter that gets laid out changes the
-/// top of every chapter after it, so the same content sits at a different `y`
-/// — but inside its own chapter nothing moved, so the name doesn't change. A
-/// band that keeps its name keeps its picture: the column moves it instead of
-/// drawing it again. Bands never cross a chapter, so a name is always exact.
-pub struct Tile {
-  pub spine: int
-  pub local: float
-  pub y: float
-  pub height: float
-
-  /// A stable name for a band: the same content is the same file.
-  pub fn key() -> string = "{spine}:{local.int()}"
-}
-
-/// The bands a window needs: the viewport, plus `before` above it and `after`
-/// below, sitting on `tile` boundaries *inside each chapter* so a small scroll
-/// keeps the bands already drawn.
-///
-/// The two sides are separate because a reader only goes one way: a fling goes
-/// down, and the room spent above it is a band drawn that the finger has
-/// already left. A window that leans the way the reader is going is a window
-/// that is still covered when the fling stops.
-///
-/// A chapter shorter than a tile gets one short band (its last band ends where
-/// the chapter does), and a chapter with no height — one that failed to lay out
-/// — gets none: it takes no room in the column either.
-pub fn tiles(chapters: [Span], content: float, viewHeight: float, tile: float, before: float, after: float) -> [Tile] {
-  var out: [Tile] = []
-  if tile <= 0 || viewHeight <= 0 || chapters.isEmpty() { return out }
-  let top = content - before
-  let bottom = content + viewHeight + after
-  for chapter in chapters {
-    if chapter.height <= 0 { continue }
-    let end = chapter.top + chapter.height
-    if end <= top || chapter.top >= bottom { continue }
-    // 图上取整：从窗口上沿所在的那一块开始，第一块可能压在窗口上面。
-    var local = 0.0
-    if top > chapter.top { local = ((top - chapter.top) / tile).floor() * tile }
-    while local < chapter.height {
-      let y = chapter.top + local
-      if y >= bottom { break }
-      var height = tile
-      if local + height > chapter.height { height = chapter.height - local }
-      if height <= 0 { break }
-      out.push(Tile(spine: chapter.spine, local: local, y: y, height: height))
-      local += tile
-    }
+/// The bands a window needs: the viewport plus `overscan` either side, on
+/// `tile` boundaries so a small scroll keeps the bands already drawn. The first
+/// band starts at or before `content`, the last ends at or after
+/// `content + viewHeight`, and none of them leaves `0…total`.
+pub fn bands(content: float, viewHeight: float, tile: float, total: float, overscan: float) -> [Band] {
+  var out: [Band] = []
+  if tile <= 0 || total <= 0 || viewHeight <= 0 { return out }
+  var top = content - overscan
+  if top < 0 { top = 0 }
+  var end = content + viewHeight + overscan
+  if end > total { end = total }
+  var y = (top / tile).floor() * tile
+  while y < end {
+    var height = tile
+    if y + height > total { height = total - y }
+    if height <= 0 { break }
+    out.push(Band(y: y, height: height))
+    y += tile
   }
   return out
 }
 
-/// The room a window keeps either side of the viewport, in the direction the
-/// reader is going: `dir` is 1 down, -1 up, 0 neither. One tile of room behind
-/// (a band the reader is one flick from scrolling back to) and two ahead (the
-/// band that must be on screen when the flick ends).
-pub struct Room {
-  before: float
-  after: float
-}
-
-pub fn room(tile: float, dir: int) -> Room {
-  if dir > 0 { return Room(before: tile * 0.5, after: tile * 1.5) }
-  if dir < 0 { return Room(before: tile * 1.5, after: tile * 0.5) }
-  return Room(before: tile, after: tile)
-}
-
 /// Whether `y…y+height` is covered by the bands without a gap. A window that
 /// isn't covered is a window with paper in it.
-pub fn covers(tiles: [Tile], y: float, height: float) -> bool {
-  if tiles.isEmpty() || height <= 0 { return false }
+pub fn covers(bands: [Band], y: float, height: float) -> bool {
+  if bands.isEmpty() || height <= 0 { return false }
   var at = y
-  for tile in tiles {
-    if tile.y <= at && tile.y + tile.height > at {
-      at = tile.y + tile.height
+  for band in bands {
+    if band.y <= at && band.y + band.height > at {
+      at = band.y + band.height
       if at >= y + height { return true }
     }
   }

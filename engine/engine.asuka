@@ -210,39 +210,27 @@ extern fn eb_plain_scroll_band_raw(
   engine: Engine?, y: Float32, height: Float32, scale: Float32,
   ink: UInt32, paper: UInt32, bold: bool, path: CString,
 ) -> Int32
+/// A band drawn in two phases: with `skipImages` the pictures are left as paper
+/// (a few milliseconds, letters only), and without them the band is complete.
+/// The call can be stopped halfway by `eb_plain_scroll_cancel`.
+extern fn eb_plain_scroll_band_raw_ex(
+  engine: Engine?, y: Float32, height: Float32, scale: Float32,
+  ink: UInt32, paper: UInt32, bold: bool, skipImages: bool, path: CString,
+) -> Int32
+/// The place on screen changed: a band still being painted drops out in front
+/// of its next picture. Takes no engine lock, so it answers at once even while
+/// a band is being painted.
+extern fn eb_plain_scroll_cancel(engine: Engine?)
 /// A band drawn through a lease (`c/engine.c`): the integer `spawn` can carry,
 /// and the release that goes with it.
 extern fn quire_engine_lease(engine: Engine?) -> UInt64
 extern fn quire_flow_band_lease(
   address: UInt64, y: Float32, height: Float32, scale: Float32,
-  ink: UInt32, paper: UInt32, bold: bool, path: CString,
+  ink: UInt32, paper: UInt32, bold: bool, skipImages: bool, path: CString,
 ) -> Int32
-/// One chapter of a window, asked through a lease: `ok == 0` means there is no
-/// such chapter in the window (the app asks 0, 1, 2 … until it says so).
-extern struct RawWindowChapter {
-  ok: Int32
-  /// `UInt32.max` when there is no such chapter.
-  spine: UInt32
-  top: Float32
-  height: Float32
-}
-extern fn quire_flow_window_chapter_lease(
-  address: UInt64, y: Float32, height: Float32, n: Int32,
-) -> RawWindowChapter
-/// Gives back a lease the window query borrowed: it asks one chapter per call
-/// and the lease is held across all of them, so it comes back once.
-extern fn quire_flow_lease_free(address: UInt64)
 /// Where a flow y is, asked through a lease: the chapter, the chapter's own
 /// fraction and the book's, in the one call the painter's lock allows.
 extern fn quire_flow_place_lease(address: UInt64, y: Float32) -> RawPlace
-/// Lays one chapter out through a lease: the height becomes measured, so the
-/// chapters after it stop moving.
-extern fn quire_flow_measure_lease(address: UInt64, spine: UInt32) -> Int32
-/// Decodes the pictures of one band into the cache without drawing it: the
-/// paint that would have waited for a decode is then a copy.
-extern fn quire_flow_prefetch_lease(
-  address: UInt64, y: Float32, height: Float32, scale: Float32,
-) -> Int32
 /// The engine's resource limits: one page's pixels, and the decoded pictures'
 /// bytes. A host whose screen holds several large pictures sets the second.
 extern fn quire_set_limits(engine: Engine?, maxPagePixels: Int64, imageCacheBytes: Int64) -> Int32
@@ -505,35 +493,6 @@ pub fn flowChapter(id: Engine?, index: int) -> FlowChapter {
   )
 }
 
-/// The chapters a flow window `[y, y + height)` covers, in book order.
-///
-/// A band is named by the chapter it belongs to and the offset inside it, not
-/// by its y in the whole book: when a chapter above is laid out and the ones
-/// below it move, the content at a given name hasn't changed — only where it
-/// sits. So the reader needs the chapters, with their tops, before it can name
-/// the bands of a window.
-///
-/// Asked on a worker, one chapter per call (an extern struct can't carry an
-/// array), and it is the window's chapters only: the ones outside it are not
-/// laid out, and a chapter this has measured once isn't measured again.
-pub async fn flowWindow(id: Engine?, y: float, height: float) -> [FlowChapter] {
-  if !isOpen(id) || height <= 0 { return [] }
-  let lease = quire_engine_lease(id)
-  if lease == 0 { return [] }
-  return await spawn {
-    var out: [FlowChapter] = []
-    var n = 0
-    while n < 16 {
-      let raw = quire_flow_window_chapter_lease(lease, y, height, i32(clamping: n))
-      if raw.ok == 0 || raw.spine == u32.max { break }
-      out.push(FlowChapter(spine: int(raw.spine), top: raw.top, height: raw.height, ok: true))
-      n += 1
-    }
-    quire_flow_lease_free(lease)
-    return out
-  }
-}
-
 /// The column's total height in points (the scroll container's content size):
 /// the measured chapters, and estimates for the ones not laid out yet. It grows
 /// into the truth as the reader goes, and "问一次量整本" never happens again.
@@ -555,21 +514,6 @@ pub fn readScrollIndex(id: Engine?, path: string) -> bool {
   return eb_plain_scroll_index_read(id, path) == 1
 }
 
-/// Decodes the pictures of a flow window into the engine's picture cache, on
-/// another thread, without drawing anything.
-///
-/// One band is painted at a time, and a full-screen picture in it is tens of
-/// milliseconds of decode: that is the wait a reader feels when the book's
-/// illustration arrives, and the white band it leaves behind. Warmed while the
-/// hand is still, the paint is a copy. Returns how many pictures were actually
-/// decoded (one already cached counts as 0); -1 when there's nothing to ask.
-pub async fn prefetch(id: Engine?, y: float, height: float, scale: float) -> int {
-  if !isOpen(id) || height <= 0 { return 0 }
-  let lease = quire_engine_lease(id)
-  if lease == 0 { return 0 }
-  return int(await spawn { return quire_flow_prefetch_lease(lease, y, height, scale) })
-}
-
 /// The chapter a flow y falls in; -1 past the end or with no session.
 pub fn flowSpineAt(id: Engine?, y: float) -> int = int(eb_plain_scroll_spine_at(id, y))
 
@@ -585,13 +529,24 @@ pub fn flowBand(id: Engine?, y: float, height: float, scale: float, ink: u32, pa
 /// can't cross to `spawn`; a lease can, and the C call gives it back when the
 /// band is done. `spawn` keeps running if the reader's task is cancelled, so a
 /// band started for a screen the reader has left still finishes safely.
-pub async fn renderBand(id: Engine?, y: float, height: float, scale: float, ink: u32, paper: u32, bold: bool, path: string) -> bool {
-  if !isOpen(id) || height <= 0 { return false }
+/// `skipImages` draws the band's letters only, leaving its pictures as paper:
+/// a few milliseconds instead of a decode, so the reader has somewhere to look
+/// while the real band is being made. Returns 0 when the band was written, -3
+/// when the place on screen changed and it was dropped, anything else an error.
+pub async fn renderBand(id: Engine?, y: float, height: float, scale: float, ink: u32, paper: u32, bold: bool, skipImages: bool, path: string) -> int {
+  if !isOpen(id) || height <= 0 { return -1 }
   let lease = quire_engine_lease(id)
-  if lease == 0 { return false }
-  return await spawn {
-    return quire_flow_band_lease(lease, y, height, scale, ink, paper, bold, path) == 0
-  }
+  if lease == 0 { return -1 }
+  return int(await spawn {
+    return quire_flow_band_lease(lease, y, height, scale, ink, paper, bold, skipImages, path)
+  })
+}
+
+/// The place on screen changed: a band still being painted exits in front of
+/// its next picture, so the band the reader is looking at now doesn't queue
+/// behind one nobody will see. Takes no lock of its own.
+pub fn cancelBand(id: Engine?) {
+  eb_plain_scroll_cancel(id)
 }
 
 /// A flow point as the reader's place: the chapter it's in, how far into that
@@ -624,19 +579,6 @@ pub async fn flowPlace(id: Engine?, y: float) -> FlowPlace {
   if lease == 0 { return FlowPlace(spine: -1, within: 0, percent: 0, total: 0) }
   let raw = await spawn { return quire_flow_place_lease(lease, y) }
   return FlowPlace(spine: int(raw.spine), within: raw.within, percent: raw.percent, total: raw.total)
-}
-
-/// Lays a chapter out ahead of the reader, on another thread.
-///
-/// A chapter's height is an estimate until it is laid out, and every chapter
-/// after it is placed by that estimate. Measuring early is what keeps the tops
-/// from moving under the reader: a band keeps its name, so it is not drawn
-/// again, and the page doesn't jump when the total grows.
-pub async fn measureAhead(id: Engine?, index: int) -> bool {
-  if !isOpen(id) || index < 0 { return false }
-  let lease = quire_engine_lease(id)
-  if lease == 0 { return false }
-  return await spawn { return quire_flow_measure_lease(lease, u32(clamping: index)) == 0 }
 }
 
 /// The engine's resource limits: one page's pixels, and how many bytes of

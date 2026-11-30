@@ -138,10 +138,11 @@ postcard 请求，并把答案拆成 Asuka 能一个字段一个字段读的句�
 - 分页模式按章排版，逐页光栅化。
 - 滚动模式由引擎维护整本书的连续排版会话（章节起点、高度、跨章拼接），阅读器只按全书流坐标请求可见的位图条带，且只画条带内的内容。Asuka 的 `spawn` 不能带走一个 extern 句柄，所以条带经 `c/engine.c` 的 lease 交给别的线程画（`renderBand`）：引擎内部是一把锁，同一时间只画一块，画一块带子（含首次解码一张图）的几十毫秒因此不在主线程上。
 - 滚动时的主线程只做算术：`on scroll` 每帧写 `scrollAt`，每跨过 512 点换一次窗口，**不问引擎任何问题**。章号、章内比例、全书百分比、总高都由 `quire_flow_place_lease` 在后台一次问完——它们和画带子共用那把锁，在滚动事件里问就是在等一次图片解码，这是滚动卡顿的来源。
-- 带子只画一窗：手停下来（`paintTick`）才画视口外那一圈，滑行途中只画眼前这一块；磁盘上已有的带子不再重画（上一轮被取消的 `spawn` 会把它画完）。一窗的余量按方向给（`lib.room`）：往前多、往后少。
-- 读者下面的一两章会被提前实测（`measureAhead`，同样在后台线程）：章高一旦是实测值，它后面的章起点就不再挪动，带子不改名、不重画，读者也不会在两帧之间被挪一下。实测值仍然落在高度索引里，下次打开直接用。
+- 带子分两版画：`renderBand` 先带 `skipImages` 画一版只有字的（几毫秒），立刻上屏；图再画完整版，用另一个文件名换在同一块位置（视图按带子命名，只换图，不重建）。所以白块这个中间态不存在了——滑得快时看到的是「字先到、图随后」。纯文字的带子画第二版不亏什么（没有图可解），完整版落盘后文字版被删掉，一块带子只留一张图。
+- 每开始画一块先 `engine.cancelBand`（`eb_plain_scroll_cancel`，不取引擎锁）：正在画的那一块在解下一张图之前退出，不落盘。滑动时新的一块不必排在旧的那块的一整幅图后面。`spawn` 被取消也会跑到底，所以 lease 在画完/退出时归还。
+- 每跨过 512 点就把整个窗口画一遍（眼前先画、离得近的先画），不等手停下来：一窗的文字版总共几十毫秒，没有理由让读者先看纸。
+- 章号、章内比例、全书百分比、总高由 `quire_flow_place_lease` 在后台一次问完——它们和画带子共用那把锁，所以不在滚动事件里问。
 - 引擎的图片缓存默认 24 MiB，一屏几张大图会互相挤出去；打开书时按 64 MiB 设（`setLimits`）。
-- 图片的解码不在画带子的那一刻：手停下来时，把前面（或后面，看往哪边滑）一两屏的图先解进引擎的缓存（`engine.prefetch` → `eb_plain_scroll_prefetch`）。滑到插图那一屏时画带子只剩一次拷贝，所以不会先看见一块白纸。
 - 位图格式为 `EQP1`：12 字节头（宽、高）加 RGBA8 像素。像素不经过 Asuka 运行时。
 - `BookPage` 负责各平台的位图显示与点按事件。
 
@@ -214,7 +215,7 @@ legado-engine 负责在线书源的规则、JavaScript、cookie 与变量。
 .github/scripts/fetch-legado.sh linux-x64
 
 # 固定版本
-ENGINE_VERSION=v0.8.0 .github/scripts/fetch-engine.sh linux-x64
+ENGINE_VERSION=v0.9.0 .github/scripts/fetch-engine.sh linux-x64
 LEGADO_VERSION=v0.4.1 .github/scripts/fetch-legado.sh linux-x64
 ```
 
@@ -225,7 +226,7 @@ ebook-engine 的下载会校验 Release 中的 `SHA256SUMS`。需要从源码构
 .github/scripts/build-legado.sh linux-x64 ../legado-engine
 ```
 
-CI 通过 `ENGINE_VERSION` / `LEGADO_VERSION` 选择版本，现在钉在 `v0.8.0` / `v0.4.1`：
+CI 通过 `ENGINE_VERSION` / `LEGADO_VERSION` 选择版本，现在钉在 `v0.9.0` / `v0.4.1`：
 这本书的应用按 ebook-engine 的 C ABI 写（稳定位置、流式章节、高度索引、全文搜索），
 legado-engine 则提供 `legado_open` / `legado_search` / `legado_info` / `legado_toc` / `legado_content`
 这几个调用，0.3.0 又加了 `legado_download`（书源的文件，原样落盘）和 `legado_eval`
@@ -281,7 +282,7 @@ profile = "Quire Distribution"
 | `tests` | `mac_mini_m2`（Xcode 26.6） | 获取 `macos-arm64` 的两个引擎，运行 `asuka check`、`asuka test`、`asuka test lib` |
 | `ios-ipa` | 同上 | 获取 `ios-arm64` 的两个引擎，构建未签名设备 IPA，`dist/*-unsigned.ipa` 作为 build 的 artifact 下载 |
 
-接入步骤：在 Codemagic 里添加本仓库，它会读到 `codemagic.yaml`；自动构建还需在应用的 Webhooks 设置里建一个 webhook。只有 `.md` 改动的提交由 `when.changeset` 跳过。固定 Xcode 版本改 `definitions` 里的 `xcode`，固定引擎版本把 `ENGINE_VERSION` 写成 tag（如 `v0.8.0`）。
+接入步骤：在 Codemagic 里添加本仓库，它会读到 `codemagic.yaml`；自动构建还需在应用的 Webhooks 设置里建一个 webhook。只有 `.md` 改动的提交由 `when.changeset` 跳过。固定 Xcode 版本改 `definitions` 里的 `xcode`，固定引擎版本把 `ENGINE_VERSION` 写成 tag（如 `v0.9.0`）。
 
 安装方式：
 
