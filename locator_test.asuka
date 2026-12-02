@@ -3,7 +3,7 @@
 // 单独测：一个地方、一段区间，在两种排版下必须是同一段字。
 
 import std/embed
-import std/fs
+import platform/fs
 
 import ./engine
 import ./lib

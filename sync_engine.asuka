@@ -7,7 +7,8 @@
 // 顺序有讲究：先看云端，算清这次要搬几个文件（进度条得提前知道总数），
 // 再删、再传、最后才写回自己的记录——中途失败时，云端不会比本机更旧。
 
-import std/fs
+import platform/fs
+import platform/clock
 import std/time
 import ./lib
 import ./sources
@@ -201,7 +202,7 @@ async fn performSync(library: Library, cfg: DavConfig, sourceState: sources.Sync
       var at = dirtyAt
       if let r = docs.get(id) { if at <= r { at = r + 1 } }
       if let k = known.get(id) { if at <= k { at = k + 1 } }
-      let now = time.now().unix()
+      let now = clock.now().unix()
       if at < now { at = now }
       let doc = BookDoc(
         updated: at,
@@ -284,7 +285,7 @@ async fn performSync(library: Library, cfg: DavConfig, sourceState: sources.Sync
   library.evictCache()
 
   let written = SyncSnapshot(
-    updated: time.now().unix(),
+    updated: clock.now().unix(),
     shelf: library.shelf,
     readings: library.readings,
     removed: library.removedIds,

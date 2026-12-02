@@ -6,7 +6,8 @@
 // rasterize the page, and remember where the reader is.
 
 import std/embed
-import std/fs
+import platform/fs
+import platform/clock
 import std/time
 import platform/device
 import platform/screen
@@ -470,7 +471,7 @@ component Reader(book: lib.Book) {
   /// 读了一页、翻了一页、滚动了一下：这一段还算在读。
   fn touch() {
     if sessionAt == 0 { return }
-    let now = time.now().unix()
+    let now = clock.now().unix()
     if now - activeAt > 300 {
       flushSession()
       // 中间的停顿不是阅读：从这一刻重新开始算。
@@ -486,7 +487,7 @@ component Reader(book: lib.Book) {
   /// 最后一次活动后五分钟；关页和每分钟各写一次。
   fn flushSession() {
     if !engine.isOpen(engineId) || sessionAt == 0 { return }
-    let now = time.now().unix()
+    let now = clock.now().unix()
     var until = now
     if now - activeAt > 300 { until = activeAt + 300 }
     if until > now { until = now }
@@ -1706,7 +1707,7 @@ component Reader(book: lib.Book) {
     // 一屏几张大图共用一份解码缓存。引擎默认留 24 MiB：一张手机上的全屏
     // 图就有七八兆，两屏之间来回滚一遍，图就从缓存里被挤出去、又解一遍。
     let _limits = engine.setLimits(id, maxPagePixels: 4096 * 4096, imageCacheBytes: 64 * 1024 * 1024)
-    let now = time.now().unix()
+    let now = clock.now().unix()
     if sessionAt == 0 {
       sessionAt = now
       activeAt = now

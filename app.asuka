@@ -1,7 +1,7 @@
 // Quire on Asuka: the shelf, and a reading page whose layout is the engine's
 // (ebook-engine, Rust, through its C ABI), drawn by each platform's own view.
 
-import std/fs
+import platform/fs
 
 import ./lib
 import ./sources

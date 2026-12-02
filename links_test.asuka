@@ -3,8 +3,7 @@
 // fixtures aren't this repo's — so the test has one with both kinds: a
 // footnote inside the book, and a URL outside it.
 
-import std/archive
-import std/fs
+import platform/fs
 
 import ./engine
 
@@ -106,7 +105,7 @@ fn makeEpub(dir: string) throws -> string {
   let file = "{dir}.epub"
   try? fs.remove(file)
   // `.epub` isn't a name the archive package knows; the format is a zip.
-  try archive.create(file, from: dir, format: .zip)
+  try fs.createArchive(file, from: dir, format: .zip)
   return file
 }
 

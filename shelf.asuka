@@ -3,7 +3,7 @@
 // picks a grid or a list, and the order the cells are in.
 
 import platform/dialog
-import std/fs
+import platform/fs
 
 import ./engine
 import ./lib
@@ -589,7 +589,7 @@ screen Shelf {
       // iOS, Material's on Android, an NSMenu on a Mac, a pop-up on Windows
       // and a popover in a browser. Linux keeps the page: its menu stops
       // opening once a checked item changes.
-      if @platform == .linux {
+      if @target == .linux {
         Button("显示与排序") {
           icon: Icons.display
           variant: .glass

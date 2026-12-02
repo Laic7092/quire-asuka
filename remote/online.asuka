@@ -7,9 +7,10 @@
 //   remote/<id>/window.txt   给引擎看的窗口：只有正在读的几章
 
 import std/crypto
-import std/fs
-import std/http
+import platform/fs
+import platform/http
 import std/json
+import platform/clock
 import std/time
 
 import ../lib
@@ -77,7 +78,7 @@ pub fn buildMeta(d: sources.Detail, sourceId: string) -> Meta {
     intro: d.info.book.intro,
     kind: d.info.book.kind,
     coverUrl: d.info.book.coverUrl,
-    updated: time.now().unix(),
+    updated: clock.now().unix(),
   )
   for c in d.chapters {
     meta.toc.push(TocEntry(

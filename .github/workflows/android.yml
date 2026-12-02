@@ -1,6 +1,6 @@
 name: Android
 
-# The app for Android: `asuka build -p android` writes an .aab, the package
+# The app for Android: `asuka build -t android` writes an .aab, the package
 # Google Play takes, signed with the upload key (ASUKA_KEYSTORE and the rest
 # of the environment, or a throwaway one here so the artifact exists).
 #
@@ -15,11 +15,10 @@ permissions:
 env:
   # The engine release to build against: github.com/Laic7092/ebook-engine.
   ENGINE_VERSION: v0.10.1
-  # The language moved under the app: 0.3 dropped `std/fs` and `@platform`,
-  # which every file here uses. This is the last 0.2 release — the one the
-  # code is written against — pinned so a new asuka release can't turn the
-  # build red on its own. Migrating to 0.3 is its own change.
-  ASUKA_VERSION: v0.2.15
+  # The language the app is written against (0.3: `platform/*`, `@target`,
+  # `clock.now()`). Pinned so a new release can't turn the build red on its
+  # own; raising it is its own change.
+  ASUKA_VERSION: v0.3.3
 
 concurrency:
   group: android-${{ github.ref }}
@@ -83,10 +82,10 @@ jobs:
         run: |
           java -version
           asuka version
-          asuka check -p android
+          asuka check -t android
 
       - name: Build
-        run: asuka build -p android
+        run: asuka build -t android
 
       # The .aab is what Play takes; a phone takes an .apk. bundletool makes
       # one for the device it's asked about — arm64 here, which is every phone

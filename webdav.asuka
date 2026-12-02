@@ -8,8 +8,8 @@
 // (GET, PUT, DELETE). Nothing else is needed, and nothing else is used.
 
 import std/encoding
-import std/fs
-import std/http
+import platform/fs
+import platform/http
 import std/regex
 import std/url
 

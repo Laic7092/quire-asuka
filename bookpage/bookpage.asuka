@@ -19,7 +19,7 @@ pub struct Highlight {
 }
 
 /// A page bitmap, drawn to fill its view.
-pub native component BookPage(path: string) {
+pub platform component BookPage(path: string) {
   /// The highlights over the page, in the order they were given. The
   /// layer is never the target of a touch.
   prop highlights: [Highlight] = []

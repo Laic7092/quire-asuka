@@ -9,7 +9,7 @@
 
 import std/crypto
 import std/json
-import std/store
+import platform/store
 
 pub struct ReplaceEntry {
   /// 规则的指纹：同一个 pattern / replacement / scope 只存一份。

@@ -2,7 +2,7 @@
 #
 # Builds an UNSIGNED device .ipa on macOS, with no Apple developer account.
 #
-# `asuka build --platform ios` refuses to build without a provisioning profile
+# `asuka build --target ios` refuses to build without a provisioning profile
 # and signs what it builds. So this makes a throwaway self-signed identity and
 # a stub profile that authorizes it (the same trick Quire's Go build uses),
 # lets asuka build the device .ipa with them, then strips the signature and
@@ -127,7 +127,7 @@ echo "::endgroup::"
 echo "::group::Build the device .ipa"
 cd "$app_dir"
 "$asuka" check
-"$asuka" build --platform ios --profile "$work/profile.mobileprovision"
+"$asuka" build --target ios --profile "$work/profile.mobileprovision"
 built="$(ls dist/*.ipa | head -1)"
 echo "built $built"
 echo "::endgroup::"
@@ -155,9 +155,8 @@ done < <(find "$app" -name "*.dylib" -type f)
 echo "::endgroup::"
 
 echo "::group::Give the app legado:// too"
-# asuka 0.2's `scheme` writes one scheme, and its `[ios.infoPlist]` takes
-# strings only. Book-source sites link both yuedu://… and legado://…, so the
-# second one is added here, beside what the build made.
+# asuka's `scheme` writes one scheme. Book-source sites link both yuedu://…
+# and legado://…, so the second one is added here, beside what the build made.
 pb=/usr/libexec/PlistBuddy
 info="$app/Info.plist"
 $pb -c 'Delete :CFBundleURLTypes' "$info" 2>/dev/null || true

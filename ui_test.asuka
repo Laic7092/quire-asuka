@@ -4,7 +4,7 @@
 // reading position rather than the pixels.
 
 import platform/dialog
-import std/fs
+import platform/fs
 
 import ./engine
 import ./lib
@@ -1116,7 +1116,7 @@ test "the shelf's display choices set its layout and order" {
 
   // A menu closes with the choice, and opens again for the next one; Linux's
   // page stays open instead.
-  if @platform != .linux {
+  if @target != .linux {
     app.tap("显示与排序")
     await app.idle()
   }
@@ -1124,7 +1124,7 @@ test "the shelf's display choices set its layout and order" {
   await app.idle()
   expect(library.shelfSort == "title")
 
-  if @platform != .linux {
+  if @target != .linux {
     app.tap("显示与排序")
     await app.idle()
   }

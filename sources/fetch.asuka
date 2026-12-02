@@ -1,7 +1,7 @@
 // The network a source reaches: each request carries the source's own
 // headers, and its answer is text, wherever it ended up after redirects.
 
-import std/http
+import platform/http
 
 pub struct Page {
   text: string

@@ -36,11 +36,10 @@ env:
   # non-prerelease; a tag pins one.
   ENGINE_VERSION: v0.10.1
   LEGADO_VERSION: v0.4.1
-  # The language moved under the app: 0.3 dropped `std/fs` and `@platform`,
-  # which every file here uses. This is the last 0.2 release — the one the
-  # code is written against — pinned so a new asuka release can't turn the
-  # build red on its own. Migrating to 0.3 is its own change.
-  ASUKA_VERSION: v0.2.15
+  # The language the app is written against (0.3: `platform/*`, `@target`,
+  # `clock.now()`). Pinned so a new release can't turn the build red on its
+  # own; raising it is its own change.
+  ASUKA_VERSION: v0.3.3
 
 # A newer push on the same branch cancels the run before it: a macOS runner is
 # the expensive part.
@@ -71,7 +70,7 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: ~/.cache/asuka
-          key: asuka-${{ runner.os }}-${{ hashFiles('asuka.lock') }}
+          key: asuka-${{ runner.os }}-${{ hashFiles('asuka.toml') }}
           restore-keys: asuka-${{ runner.os }}-
 
       - name: Install the asuka CLI
@@ -132,7 +131,7 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: ~/.cache/asuka
-          key: asuka-${{ runner.os }}-${{ hashFiles('asuka.lock') }}
+          key: asuka-${{ runner.os }}-${{ hashFiles('asuka.toml') }}
           restore-keys: asuka-${{ runner.os }}-
 
       - name: Install the asuka CLI

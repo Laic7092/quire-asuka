@@ -20,7 +20,7 @@
 //     用自己那份 `split_chapters` 出 (start, len, title)），要升 ABI 版本、
 //     重编三个平台的静态库。做完这里只剩 seek + read。
 
-import std/fs
+import platform/fs
 
 /// 一章在文件里的位置。
 pub struct ChapterAt {

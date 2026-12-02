@@ -4,6 +4,7 @@
 // 存储和同步都只需要合并这一行。日期是读者本地的那一天，不是 UTC 的，
 // 所以晚上读到零点后不会被算到「明天」。
 
+import platform/clock
 import std/time
 
 /// 一本书在某一天读了多久。`day` 是 "2026-06-01" 这样的本地日期；
@@ -42,7 +43,7 @@ pub fn dayOf(seconds: int) -> string {
 }
 
 /// 今天的日期键。
-pub fn today() -> string = time.now().format("yyyy-MM-dd")
+pub fn today() -> string = clock.now().format("yyyy-MM-dd")
 
 /// 把 "2026-06-01" 读回一个时间，用来按天加减。
 pub fn dateOf(day: string) -> time.Time? {
@@ -131,7 +132,7 @@ pub fn streak(rows: [ReadingDay], today: string) -> int {
   for row in rows {
     if row.seconds > 0 { days.insert(row.day) }
   }
-  var at = dateOf(today) ?? time.now()
+  var at = dateOf(today) ?? clock.now()
   if !days.contains(today) { at = at.addDate(days: -1) }
   var count = 0
   while true {
@@ -147,7 +148,7 @@ pub fn streak(rows: [ReadingDay], today: string) -> int {
 pub fn recent(rows: [ReadingDay], today: string, count: int) -> [DayTotal] {
   var out: [DayTotal] = []
   if count <= 0 { return out }
-  let end = dateOf(today) ?? time.now()
+  let end = dateOf(today) ?? clock.now()
   for i in 0..<count {
     let day = end.addDate(days: -(count - 1 - i)).format("yyyy-MM-dd")
     out.push(DayTotal(day: day, seconds: totalOn(rows, day)))

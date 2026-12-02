@@ -12,7 +12,7 @@
 // struct pointer, and a selection is a snapshot whose parts only the library
 // can read, so both go through a few lines of C.
 
-import std/fs
+import platform/fs
 
 /// A book. Opaque; freed when the last value holding it is gone.
 pub extern type Engine with release quire_engine_free

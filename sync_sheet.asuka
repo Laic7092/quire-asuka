@@ -3,7 +3,7 @@
 // 不在主界面占地方。坚果云和其他 WebDAV 是两套独立的配置，这里只
 // 决定当前用哪一套。
 
-import std/fs
+import platform/fs
 import std/time
 
 import ./lib
@@ -41,7 +41,7 @@ component SyncConnection {
 
   // std/http is each platform's own client; Android's allows only the
   // standard methods, and a browser makes a WebDAV server's answer CORS's.
-  let supported = @platform != .android && @platform != .web
+  let supported = @target != .android && @target != .web
   let running = busy != "" || library.syncBusy || !supported
   let secureProblem = if library.passwordProblem.isEmpty() {
     "系统钥匙串不可用"
@@ -311,7 +311,7 @@ component SyncSettings {
 
   // std/http is each platform's own client; Android's allows only the
   // standard methods, and a browser makes a WebDAV server's answer CORS's.
-  let supported = @platform != .android && @platform != .web
+  let supported = @target != .android && @target != .web
   let running = busy != "" || library.syncBusy || !supported
   let last = syncWhen(library.syncLast)
   let provider = if library.syncProvider == "nutstore" { "坚果云" } else { "WebDAV" }

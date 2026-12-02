@@ -3,7 +3,7 @@
 // reader keeps no chapter table of its own, so this is what it relies on.
 
 import std/embed
-import std/fs
+import platform/fs
 
 import ./engine
 import ./lib

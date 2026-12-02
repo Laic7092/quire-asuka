@@ -5,7 +5,7 @@
 
 import platform/device
 import platform/dialog
-import std/fs
+import platform/fs
 import std/json
 
 import ./lib

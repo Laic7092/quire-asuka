@@ -4,7 +4,7 @@
 // 这是全应用的页面边距，不由某一页声明：首页和书架都读它，书架量一行的宽
 // 也用它。iOS 与 macOS 读得宽一点：20 在手机上显得贴边。
 
-pub let pageKeyline: float = if @platform == .iOS || @platform == .macOS { 24 } else { 20 }
+pub let pageKeyline: float = if @target == .iOS || @target == .macOS { 24 } else { 20 }
 
 /// A sheet's padding: its own, plus the landscape side insets. A sheet isn't
 /// a screen, so nothing pads its content for the notch; without this its rows

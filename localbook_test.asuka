@@ -2,7 +2,7 @@
 // 范围不多不少，一行太长时在字符边界上断开。这里测的是索引本身，不涉及
 // 阅读页。
 
-import std/fs
+import platform/fs
 
 import ./engine
 import ./lib

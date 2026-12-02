@@ -1,6 +1,6 @@
 // 搜索：在导入的书源里找书，看在线书的详情，试读一章。
 
-import std/fs
+import platform/fs
 
 import ./lib
 import ./remote

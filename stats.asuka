@@ -1,6 +1,7 @@
 // 阅读统计：总时长、天数、连续天数，最近七天，以及每本书自己的记录。
 // 数据是 Library 的每日行（一本书一天一行）；这一页只把它们摊开。
 
+import platform/clock
 import std/time
 
 import ./lib
@@ -22,7 +23,7 @@ fn dayText(day: string) -> string {
   if day.isEmpty() { return "" }
   let at = lib.dateOf(day)
   if at == none { return day }
-  return (at ?? time.now()).format("M月d日")
+  return (at ?? clock.now()).format("M月d日")
 }
 
 /// 星期几，给最近七天和每天的记录用。
@@ -30,7 +31,7 @@ fn weekdayText(day: string) -> string {
   if day.isEmpty() { return "" }
   let at = lib.dateOf(day)
   if at == none { return "" }
-  return (at ?? time.now()).format("EEE")
+  return (at ?? clock.now()).format("EEE")
 }
 
 fn bookWithId(books: [lib.Book], id: string) -> lib.Book? {

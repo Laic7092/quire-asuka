@@ -2,6 +2,7 @@
 // before, and the books this year has had. The avatar at the top is the way
 // into the reader's own settings; its entries are placeholders for now.
 
+import platform/clock
 import std/time
 
 import ./lib
@@ -9,7 +10,7 @@ import ./engine
 
 /// The year it is now, and a place's year: a reading row keeps the moment it
 /// was last saved as unix seconds, so "this year" is a comparison of clocks.
-fn thisYear() -> int = time.now().year()
+fn thisYear() -> int = clock.now().year()
 
 fn yearOf(seconds: int) -> int {
   if seconds <= 0 { return 0 }

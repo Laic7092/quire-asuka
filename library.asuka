@@ -4,8 +4,9 @@
 
 import platform/secure
 import std/crypto
-import std/fs
-import std/store
+import platform/fs
+import platform/store
+import platform/clock
 import std/time
 import ./engine
 import ./lib
@@ -132,7 +133,7 @@ async fn savePassword(provider: string, password: string) throws {
 /// The next time a row changed, past the one it had: two edits in the same
 /// second still order one after the other.
 fn nextStamp(previous: int) -> int {
-  let now = time.now().unix()
+  let now = clock.now().unix()
   return if now > previous { now } else { previous + 1 }
 }
 
@@ -143,7 +144,7 @@ fn notesOfAny(all: [lib.Note]) -> int = all.filter(n => !n.deleted).count()
 /// after being taken off outranks the note that hid it, here and in a sync.
 fn rowOf(book: lib.Book) -> lib.Shelf {
   var row = lib.shelfOf(book)
-  row.added = time.now().unix()
+  row.added = clock.now().unix()
   return row
 }
 
@@ -522,14 +523,14 @@ pub store Library {
     }
     // The note is what keeps a sync (or another device that hasn't synced
     // yet) from putting the book back. Its files go on the next sync.
-    removedIds[id] = time.now().unix()
+    removedIds[id] = clock.now().unix()
     keep()
   }
 
   /// 本地 sidecar 变了：书签或阅读时长一改，下一次同步就把这本书的
   /// meta 文件写回云端。版本必须比已知的云端版本新，哪怕同一秒改了两次。
   fn touchDoc(id: string) {
-    let now = time.now().unix()
+    let now = clock.now().unix()
     var at = if now > 0 { now } else { 1 }
     if let last = docDirty.get(id) {
       if at <= last { at = last + 1 }
@@ -746,7 +747,7 @@ pub store Library {
       kept.updated = nextStamp(kept.updated)
       notes[i] = kept
     } else {
-      let now = time.now().unix()
+      let now = clock.now().unix()
       notes.push(lib.Note(
         id: id, book: book, chapter: chapter,
         startLine: startLine, startByte: startByte, endLine: endLine, endByte: endByte,
@@ -786,7 +787,7 @@ pub store Library {
   /// 片段不记，一本书的一天始终只有一行。
   pub fn recordReading(book: string, seconds: int) {
     if book.isEmpty() || seconds <= 0 { return }
-    let now = time.now().unix()
+    let now = clock.now().unix()
     readingDays = lib.record(readingDays, book: book, day: lib.dayOf(now), seconds: seconds, at: now)
     touchDoc(book)
   }
@@ -800,7 +801,7 @@ pub store Library {
 
   /// The further one reads, the fewer bytes get written: one row a book.
   pub fn save(id: string, chapter: int, percent: float, locator: string = "") {
-    let row = lib.Reading(id: id, chapter: chapter, percent: percent, updated: time.now().unix(), locator: locator)
+    let row = lib.Reading(id: id, chapter: chapter, percent: percent, updated: clock.now().unix(), locator: locator)
     var next: [lib.Reading] = []
     var replaced = false
     for old in readings {
@@ -938,7 +939,7 @@ pub store Library {
     }
     do {
       let (report, merged) = try await performSync(self, davConfig(), sourceState)
-      syncLast = time.now().unix()
+      syncLast = clock.now().unix()
       syncMessage = report.text()
       syncProblems = report.problems
       return (syncMessage, merged)
@@ -1019,7 +1020,7 @@ pub store Library {
       cover: cover, sourceId: meta.sourceId, bookUrl: meta.bookUrl, tocUrl: meta.tocUrl,
     )
     var row = lib.shelfOf(book)
-    row.added = time.now().unix()
+    row.added = clock.now().unix()
     shelf.removeWhere(s => s.id == id)
     shelf.push(row)
     removedIds.remove(id)
@@ -1034,7 +1035,7 @@ pub store Library {
     if let row = shelf.find(s => s.id == book.id) { kept = row }
     // 在线书没有文件可准备：目录和窗口由阅读页按书源去取。
     if !kept.sourceId.isEmpty() {
-      lastOpened[book.id] = time.now().unix()
+      lastOpened[book.id] = clock.now().unix()
       assetsTick += 1
       try? await pullDocIfNeeded(book.id)
       evictCache(keep: book.id)
@@ -1063,7 +1064,7 @@ pub store Library {
       }
     }
 
-    lastOpened[book.id] = time.now().unix()
+    lastOpened[book.id] = clock.now().unix()
     assetsTick += 1
     try? await pullDocIfNeeded(book.id)
     evictCache(keep: book.id)

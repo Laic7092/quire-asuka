@@ -53,9 +53,9 @@ WebDAV 同步走 `std/http`：iOS / macOS 的 URLSession、Linux 的 libsoup 与
    （只要 `x86_64-w64-mingw32-ar`，不要整套 mingw 的 gcc）。
 2. **驱动是 mingw-w64 的 gcc**（`ASUKA_CC=x86_64-w64-mingw32-gcc`），不是 Zig：
    产物是 GUI 程序（`Subsystem = 2`），靠 asuka 传给链接器的
-   `-Wl,--subsystem,windows`。这一点在 asuka 的 **`main`** 里才有：0.2.13 的
-   release 传的是 `-mwindows`，而 `zig cc` 会丢掉它，于是出来的是 console 程序
-   （`Subsystem = 3`，闪黑框）。工作流因此从固定提交编 CLI，而不是装 release。
+   `-Wl,--subsystem,windows`（0.3 起 release 的 CLI 就这么传；0.2.13 传的是
+   `-mwindows`，`zig cc` 会丢掉它，于是出来的是 console 程序，`Subsystem = 3`，
+   闪黑框，当时只能从固定提交编 CLI）。现在装 release 即可。
 3. **`c/windows-legacy-stdio.c` 只在 Zig 那条路上有用**（zig 的 mingw 是纯
    UCRT，导入库里只有 `__stdio_common_vswprintf`）。走 mingw-w64 的 gcc 不需要
    它，留着也不碍事：两边的名字都能对上。
@@ -249,9 +249,9 @@ legado-engine 则提供 `legado_open` / `legado_search` / `legado_info` / `legad
 ## iOS 构建
 
 ```sh
-asuka dev --platform ios
-asuka build --platform ios --simulator
-asuka build --platform ios
+asuka dev --target ios
+asuka build --target ios --simulator
+asuka build --target ios
 ```
 
 签名配置位于 `asuka.toml` 的 `[ios]` 节：

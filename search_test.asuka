@@ -3,7 +3,7 @@
 // 章名，以及流式书换了一章正文之后索引跟着换。
 
 import std/embed
-import std/fs
+import platform/fs
 
 import ./engine
 import ./lib

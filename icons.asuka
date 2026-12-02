@@ -17,7 +17,7 @@
 
 /// Apple 的 SF Symbol 与其它平台的名字：通常同一个图标、同一个名字。
 fn symbolName(apple: string, material: string) -> string {
-  if @platform == .iOS || @platform == .macOS { return apple }
+  if @target == .iOS || @target == .macOS { return apple }
   return material
 }
 
@@ -46,7 +46,7 @@ struct Icons {
   /// 的横排三点；外面已经有玻璃圆底，不再套一圈。Asuka 0.2.12 在 Linux 上
   /// 把 "ellipsis" 对到 Adwaita 的 view-more-symbolic（竖排），所以那里
   /// 直接给 GTK 横排的那个图标名。
-  let display = if @platform == .linux {
+  let display = if @target == .linux {
     "view-more-horizontal-symbolic"
   } else {
     symbolName(apple: "ellipsis", material: "ellipsis")
