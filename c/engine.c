@@ -41,6 +41,22 @@ typedef struct {
     float total;   /* 全书流坐标的总长，也就是滚动容器的 contentSize */
 } QuirePlace;
 
+// One chapter as the column shows it: where it starts and how tall it is.
+typedef struct {
+    int32_t ok;
+    uint32_t spine;
+    float top;
+    float height;
+} QuireFlowChapter;
+
+// Where a point in the column falls in the text.
+typedef struct {
+    int32_t spine; /* -1：这里没有字 */
+    uint32_t line;
+    uint32_t byte;
+    float y;       /* 行盒顶边，全书流坐标 */
+} QuireFlowHit;
+
 // The engine handle is a `Mutex<Engine>` inside: any thread may call it, and
 // calls queue there rather than race. Asuka's `spawn` still won't take an
 // extern type across threads, so a band is drawn through a lease: a pointer
@@ -132,6 +148,132 @@ uint64_t quire_engine_lease(EbEngine *engine) {
     return (uint64_t)(uintptr_t)engine;
 }
 
+// ---- 全书坐标 ⇄ (章, 章内坐标) ----
+//
+// The engine's flow session is in chapter-local coordinates: a place is a
+// chapter and a distance into it. The Scroll is one column, so the host keeps
+// the chapter tops — a prefix sum of the heights the engine reports, which are
+// estimates until a chapter has been laid out. A top moves when a chapter above
+// it is measured; that re-lays-out the views, it never re-renders a band.
+//
+// The table is written from the thread that drew a band (a `spawn`) and read by
+// the reader's own frames, so it has a lock of its own. Nothing under that lock
+// calls the engine: a band being painted holds the engine's lock for as long as
+// its pictures take, and the reader must not wait behind it here.
+#define QUIRE_FLOW_MAX 8192
+
+static EbEngine *flow_engine;
+static uint32_t flow_count;
+static float flow_tops[QUIRE_FLOW_MAX];
+static float flow_heights[QUIRE_FLOW_MAX];
+static atomic_flag flow_lock = ATOMIC_FLAG_INIT;
+
+static void flow_lock_take(void) {
+    while (atomic_flag_test_and_set_explicit(&flow_lock, memory_order_acquire)) {
+    }
+}
+
+static void flow_lock_drop(void) {
+    atomic_flag_clear_explicit(&flow_lock, memory_order_release);
+}
+
+// Tops from `at` on, from the heights. Caller holds the lock.
+static void flow_tops_from(uint32_t at) {
+    if (at == 0) {
+        flow_tops[0] = 0.0f;
+        at = 1;
+    }
+    for (uint32_t i = at; i < flow_count; i++) {
+        flow_tops[i] = flow_tops[i - 1] + flow_heights[i - 1];
+    }
+}
+
+// The chapter a book y falls in; -1 when the table is empty. Caller holds the lock.
+static int32_t flow_spine_at(float y) {
+    if (flow_count == 0) {
+        return -1;
+    }
+    uint32_t lo = 0;
+    uint32_t hi = flow_count;
+    while (lo + 1 < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (flow_tops[mid] <= y) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return (int32_t)lo;
+}
+
+// A book y as the engine's place. Caller holds the lock.
+static EbFlowPos flow_pos_at(float y) {
+    EbFlowPos pos = {0, 0.0f};
+    int32_t spine = flow_spine_at(y);
+    if (spine < 0) {
+        return pos;
+    }
+    float local = y - flow_tops[spine];
+    pos.spine = (uint32_t)spine;
+    pos.y = local < 0.0f ? 0.0f : local;
+    return pos;
+}
+
+// The column's height. Caller holds the lock.
+static float flow_total(void) {
+    if (flow_count == 0) {
+        return 0.0f;
+    }
+    return flow_tops[flow_count - 1] + flow_heights[flow_count - 1];
+}
+
+// Asking the engine for one chapter's height costs its lock, so it happens
+// outside ours.
+static float flow_chapter_height(EbEngine *engine, uint32_t spine) {
+    EbFlowChapter chapter = eb_plain_flow_estimate(engine, spine);
+    return chapter.ok ? chapter.height : 0.0f;
+}
+
+static void flow_store_height(uint32_t spine, float height) {
+    flow_lock_take();
+    if (spine < flow_count && flow_heights[spine] != height) {
+        flow_heights[spine] = height;
+        flow_tops_from(spine + 1);
+    }
+    flow_lock_drop();
+}
+
+static void flow_table_build(EbEngine *engine);
+
+// A streamed book gains chapters while it is open: the table is rebuilt when
+// the count stopped matching. One call to the engine, no layout.
+static void flow_table_ensure(EbEngine *engine) {
+    if (engine != flow_engine || eb_plain_flow_chapter_count(engine) != flow_count) {
+        flow_table_build(engine);
+    }
+}
+
+// One entry per chapter, from the engine's estimates: an open book costs a call
+// per chapter, not a layout per chapter.
+static void flow_table_build(EbEngine *engine) {
+    uint32_t count = eb_plain_flow_chapter_count(engine);
+    if (count > QUIRE_FLOW_MAX) {
+        count = QUIRE_FLOW_MAX;
+    }
+    static float heights[QUIRE_FLOW_MAX];
+    for (uint32_t i = 0; i < count; i++) {
+        heights[i] = flow_chapter_height(engine, i);
+    }
+    flow_lock_take();
+    flow_engine = engine;
+    flow_count = count;
+    for (uint32_t i = 0; i < count; i++) {
+        flow_heights[i] = heights[i];
+    }
+    flow_tops_from(0);
+    flow_lock_drop();
+}
+
 // Draws one band on the thread that took the lease, and gives the lease back
 // even when the band fails. A cancelled `spawn` still runs to its end, so the
 // lease can't outlive the work.
@@ -141,8 +283,31 @@ int32_t quire_flow_band_lease(uint64_t address, float y, float height,
     EbEngine *engine = (EbEngine *)(uintptr_t)address;
     int32_t rc = -1;
     if (engine != NULL && height > 0) {
-        rc = eb_plain_scroll_band_raw_ex(engine, y, height, scale, ink, paper,
-                                         bold, skip_images, path);
+        flow_table_ensure(engine);
+        flow_lock_take();
+        EbFlowPos pos = flow_pos_at(y);
+        uint32_t last = flow_pos_at(y + height).spine;
+        flow_lock_drop();
+
+        EbFlowTileOptions options;
+        memset(&options, 0, sizeof(options));
+        options.size = (uint32_t)sizeof(options);
+        options.version = EB_FLOW_TILE_OPTIONS_VERSION;
+        options.pos = pos;
+        options.height = height;
+        options.scale = scale;
+        options.ink = ink;
+        options.paper = paper;
+        options.bold = bold;
+        options.skip_images = skip_images;
+        rc = eb_plain_flow_tile(engine, &options, path);
+
+        // 这一块碰到的章排出来了：它们的高度不再是估计值。宽度最多两章。
+        if (rc == 0) {
+            for (uint32_t i = pos.spine; i <= last; i++) {
+                flow_store_height(i, flow_chapter_height(engine, i));
+            }
+        }
     }
     quire_engine_free(engine);
     return rc;
@@ -152,7 +317,7 @@ int32_t quire_flow_band_lease(uint64_t address, float y, float height,
 // 是要在锁被别人握着的时候把它松开，所以这一问永远立刻返回，主线程可以每
 // 开始画一块就问一次。
 void quire_flow_cancel(EbEngine *engine) {
-    eb_plain_scroll_cancel(engine);
+    eb_plain_flow_cancel(engine);
 }
 
 // 一个流坐标落在哪一章、章内几分之几、全书几分之几，一次问完。
@@ -164,34 +329,43 @@ QuirePlace quire_flow_place_lease(uint64_t address, float y) {
     QuirePlace place = {-1, 0.0f, 0.0f, 0.0f};
     EbEngine *engine = (EbEngine *)(uintptr_t)address;
     if (engine != NULL) {
-        int32_t spine = eb_plain_scroll_spine_at(engine, y);
+        flow_table_ensure(engine);
+        flow_lock_take();
+        int32_t spine = flow_spine_at(y);
+        float top = spine >= 0 ? flow_tops[spine] : 0.0f;
+        flow_lock_drop();
         if (spine >= 0) {
             // 这一章可能还是估计值：量它（只量它），章内比例才说得准。
-            EbScrollChapter chapter = eb_plain_scroll_chapter(engine, (uint32_t)spine);
+            uint32_t index = (uint32_t)spine;
+            float height = flow_chapter_height(engine, index);
+            flow_store_height(index, height);
             place.spine = spine;
-            if (chapter.ok && chapter.height > 0.0f) {
-                float local = y - chapter.top;
+            if (height > 0.0f) {
+                float local = y - top;
                 if (local < 0.0f) {
                     local = 0.0f;
                 }
-                if (local > chapter.height) {
-                    local = chapter.height;
+                if (local > height) {
+                    local = height;
                 }
-                place.within = local / chapter.height;
+                place.within = local / height;
             }
         }
-        float percent = eb_plain_scroll_progress(engine, y);
+        flow_lock_take();
+        EbFlowPos pos = flow_pos_at(y);
+        flow_lock_drop();
+        float percent = eb_plain_flow_progress(engine, pos);
         place.percent = percent < 0.0f ? 0.0f : percent;
         // 刚量过这一章：总高跟着变。跟着滚动的这一问顺手把它带回来，
         // 主线程就不必为「内容多高了」再问一次引擎（那把锁可能正被画带子
         // 的握着）。
-        float total = eb_plain_scroll_total_height(engine);
-        place.total = total < 0.0f ? 0.0f : total;
+        flow_lock_take();
+        place.total = flow_total();
+        flow_lock_drop();
     }
     quire_engine_free(engine);
     return place;
 }
-
 
 // 资源上限：单页像素、图片缓存字节（解码后的 RGBA）。默认 4096×4096 与
 // 24 MiB —— 一屏几张大图就把彼此挤出去了，上下滚一遍要重解一遍。
@@ -208,68 +382,6 @@ void quire_selection_free(EbSelection *selection) {
     eb_plain_selection_free(selection);
 }
 
-// 0.7.0（ABI 4）在 EbLayoutOptions 尾部加了两个字段。ABI 3 的库按它自己
-// 那份结构的 size 校验，也按旧偏移读滚动切片里 y 之后的字段——所以老库必须
-// 拿到老结构，不能只是「多传两个数」。两份结构在这里各写一遍，靠
-// eb_abi_version()（两个版本都导出了）选：老库上排版照旧，只是读者选的文本
-// 政策和版式档案不生效，启动时那条 ABI 不匹配的提示会说这件事。
-typedef struct {
-    uint32_t size;
-    uint32_t version;
-    uint32_t spine;
-    uint32_t scroll;
-    float width;
-    float height;
-    float top;
-    float right;
-    float bottom;
-    float left;
-    float font_scale;
-    float line_scale;
-    float letter_px;
-    float word_px;
-    uint32_t align;
-} QuireLayoutOptionsV3;
-
-typedef struct {
-    uint32_t size;
-    uint32_t version;
-    QuireLayoutOptionsV3 layout;
-    float y;
-    float slice_height;
-    float scale;
-    uint32_t ink;
-    uint32_t paper;
-    bool bold;
-} QuireScrollSliceV3;
-
-static int layout_has_rules(void) {
-    return eb_abi_version() >= 4;
-}
-
-static void layout_options_v3(QuireLayoutOptionsV3 *options, uint32_t spine,
-                              uint32_t scroll, float width, float height,
-                              float top, float right, float bottom, float left,
-                              float font_scale, float line_scale,
-                              float letter_px, float word_px, uint32_t align) {
-    memset(options, 0, sizeof(*options));
-    options->size = (uint32_t)sizeof(*options);
-    options->version = EB_LAYOUT_OPTIONS_VERSION;
-    options->spine = spine;
-    options->scroll = scroll;
-    options->width = width;
-    options->height = height;
-    options->top = top;
-    options->right = right;
-    options->bottom = bottom;
-    options->left = left;
-    options->font_scale = font_scale;
-    options->line_scale = line_scale;
-    options->letter_px = letter_px;
-    options->word_px = word_px;
-    options->align = align;
-}
-
 static void layout_options(EbLayoutOptions *options, uint32_t spine, uint32_t scroll,
                            float width, float height, float top, float right,
                            float bottom, float left, float font_scale,
@@ -279,7 +391,7 @@ static void layout_options(EbLayoutOptions *options, uint32_t spine, uint32_t sc
     options->size = (uint32_t)sizeof(*options);
     options->version = EB_LAYOUT_OPTIONS_VERSION;
     options->spine = spine;
-    options->scroll = scroll;
+    (void)scroll;  // 分页与滚动列都由 spine + 视口决定，引擎不再收这个开关
     options->width = width;
     options->height = height;
     options->top = top;
@@ -302,13 +414,6 @@ int32_t quire_layout(EbEngine *engine, uint32_t spine, uint32_t scroll,
                      float bottom, float left, float font_scale,
                      float line_scale, float letter_px, float word_px,
                      uint32_t align, uint32_t rules, uint32_t profile) {
-    if (!layout_has_rules()) {
-        QuireLayoutOptionsV3 legacy;
-        layout_options_v3(&legacy, spine, scroll, width, height, top, right,
-                          bottom, left, font_scale, line_scale, letter_px,
-                          word_px, align);
-        return eb_plain_layout(engine, (const EbLayoutOptions *)&legacy);
-    }
     EbLayoutOptions options;
     layout_options(&options, spine, scroll, width, height, top, right, bottom,
                    left, font_scale, line_scale, letter_px, word_px, align,
@@ -316,65 +421,140 @@ int32_t quire_layout(EbEngine *engine, uint32_t spine, uint32_t scroll,
     return eb_plain_layout(engine, &options);
 }
 
-// Opens the whole-book scroll session at this viewport and style.
+// Opens the scroll session at this viewport and style, and reads the chapter
+// heights into the host's own table: the engine's places are chapter-local, the
+// Scroll is one column.
 int32_t quire_scroll_begin(EbEngine *engine, float width, float height,
                            float top, float right, float bottom, float left,
                            float font_scale, float line_scale, float letter_px,
                            float word_px, uint32_t align, uint32_t rules,
                            uint32_t profile) {
-    if (!layout_has_rules()) {
-        QuireLayoutOptionsV3 legacy;
-        layout_options_v3(&legacy, 0, 0, width, height, top, right, bottom, left,
-                          font_scale, line_scale, letter_px, word_px, align);
-        return eb_plain_scroll_begin(engine, (const EbLayoutOptions *)&legacy);
-    }
     EbLayoutOptions options;
     layout_options(&options, 0, 0, width, height, top, right, bottom, left,
                    font_scale, line_scale, letter_px, word_px, align, rules,
                    profile);
-    return eb_plain_scroll_begin(engine, &options);
+    int32_t rc = eb_plain_flow_begin(engine, &options);
+    if (rc < 0) {
+        return rc;
+    }
+    flow_table_build(engine);
+    return (int32_t)flow_count;
 }
 
-// Lays a chapter out and takes one scroll window of it, in one call.
-int32_t quire_scroll_slice(EbEngine *engine, uint32_t spine, float width,
-                           float height, float top, float right, float bottom,
-                           float left, float font_scale, float line_scale,
-                           float letter_px, float word_px, uint32_t align,
-                           uint32_t rules, uint32_t profile, float y,
-                           float slice_height, float scale, uint32_t ink,
-                           uint32_t paper, bool bold, const char *path) {
-    if (!layout_has_rules()) {
-        QuireScrollSliceV3 legacy;
-        memset(&legacy, 0, sizeof(legacy));
-        legacy.size = (uint32_t)sizeof(legacy);
-        legacy.version = EB_SCROLL_SLICE_OPTIONS_VERSION;
-        layout_options_v3(&legacy.layout, spine, 1, width, height, top, right,
-                          bottom, left, font_scale, line_scale, letter_px,
-                          word_px, align);
-        legacy.y = y;
-        legacy.slice_height = slice_height;
-        legacy.scale = scale;
-        legacy.ink = ink;
-        legacy.paper = paper;
-        legacy.bold = bold;
-        return eb_plain_scroll_slice_raw(engine,
-                                         (const EbScrollSliceOptions *)&legacy,
-                                         path);
+// ---- the rest of the column, in book coordinates ----
+//
+// Everything below is the table and one engine call. They are the questions a
+// frame asks about where it is (a chapter's top, what is under a finger, how far
+// into the book); the band itself goes through `quire_flow_band_lease`.
+
+// A chapter as the column shows it: where it starts, how tall. Asking measures
+// that chapter (only that one) and puts the new height in the table.
+QuireFlowChapter quire_flow_chapter(EbEngine *engine, uint32_t index) {
+    QuireFlowChapter out = {0, UINT32_MAX, -1.0f, 0.0f};
+    if (engine == NULL) {
+        return out;
     }
-    EbScrollSliceOptions options;
-    memset(&options, 0, sizeof(options));
-    options.size = (uint32_t)sizeof(options);
-    options.version = EB_SCROLL_SLICE_OPTIONS_VERSION;
-    layout_options(&options.layout, spine, 1, width, height, top, right, bottom,
-                   left, font_scale, line_scale, letter_px, word_px, align,
-                   rules, profile);
-    options.y = y;
-    options.slice_height = slice_height;
-    options.scale = scale;
-    options.ink = ink;
-    options.paper = paper;
-    options.bold = bold;
-    return eb_plain_scroll_slice_raw(engine, &options, path);
+    EbFlowChapter chapter = eb_plain_flow_chapter(engine, index);
+    if (!chapter.ok) {
+        return out;
+    }
+    flow_store_height(index, chapter.height);
+    flow_lock_take();
+    float top = index < flow_count ? flow_tops[index] : -1.0f;
+    flow_lock_drop();
+    out.ok = 1;
+    out.spine = chapter.spine;
+    out.top = top;
+    out.height = chapter.height;
+    return out;
+}
+
+// The column's height: measured chapters, estimates for the rest.
+float quire_flow_total(EbEngine *engine) {
+    if (engine == NULL) {
+        return -1.0f;
+    }
+    flow_table_ensure(engine);
+    flow_lock_take();
+    float total = flow_total();
+    flow_lock_drop();
+    return total;
+}
+
+// The chapter a book y falls in; -1 past the end or with no session.
+int32_t quire_flow_spine_at(EbEngine *engine, float y) {
+    if (engine == NULL) {
+        return -1;
+    }
+    flow_table_ensure(engine);
+    flow_lock_take();
+    int32_t spine = flow_spine_at(y);
+    flow_lock_drop();
+    return spine;
+}
+
+// A line's box top in book coordinates; -1 when there's no such line.
+float quire_flow_line_y(EbEngine *engine, uint32_t spine, uint32_t line) {
+    if (engine == NULL) {
+        return -1.0f;
+    }
+    EbFlowPos pos = eb_plain_flow_line(engine, spine, line);
+    if (pos.spine == UINT32_MAX) {
+        return -1.0f;
+    }
+    flow_lock_take();
+    float top = pos.spine < flow_count ? flow_tops[pos.spine] : -1.0f;
+    flow_lock_drop();
+    return top < 0.0f ? -1.0f : top + pos.y;
+}
+
+// A chapter's "#fragment" in book coordinates; -1 when it has none.
+float quire_flow_anchor_y(EbEngine *engine, uint32_t spine, const char *fragment) {
+    if (engine == NULL || fragment == NULL) {
+        return -1.0f;
+    }
+    EbFlowPos pos = eb_plain_flow_anchor(engine, spine, fragment);
+    if (pos.spine == UINT32_MAX) {
+        return -1.0f;
+    }
+    flow_lock_take();
+    float top = pos.spine < flow_count ? flow_tops[pos.spine] : -1.0f;
+    flow_lock_drop();
+    return top < 0.0f ? -1.0f : top + pos.y;
+}
+
+// A book y as 0..1 of the book; -1 on error.
+float quire_flow_progress(EbEngine *engine, float y) {
+    if (engine == NULL) {
+        return -1.0f;
+    }
+    flow_lock_take();
+    EbFlowPos pos = flow_pos_at(y);
+    flow_lock_drop();
+    return eb_plain_flow_progress(engine, pos);
+}
+
+// Where a point in the column falls in the text: the chapter, the line, the
+// byte, and the line's box top in book coordinates (-1 spine when nothing is
+// there).
+QuireFlowHit quire_flow_hit(EbEngine *engine, float x, float y) {
+    QuireFlowHit out = {-1, 0, 0, -1.0f};
+    if (engine == NULL) {
+        return out;
+    }
+    flow_lock_take();
+    EbFlowPos pos = flow_pos_at(y);
+    float top = flow_tops[pos.spine];
+    flow_lock_drop();
+    EbFlowHit hit = eb_plain_flow_hit(engine, pos, x, 0.0f);
+    if (!hit.ok) {
+        return out;
+    }
+    out.spine = (int32_t)hit.spine;
+    out.line = hit.line;
+    out.byte = hit.byte;
+    out.y = top + hit.y;
+    return out;
 }
 
 // The four parts of a snapshot. Each checks for the empty selection Asuka's
@@ -434,10 +614,12 @@ EbLoc quire_selection_end(const EbSelection *selection) {
 // response is checked at every step: a short or malformed buffer is a failed
 // search, never a read past the end.
 
-// The two enum tags, counted from `crates/ebook-abi/src/protocol.rs` (search
-// was appended to both enums, so these stay put as variants are added).
-#define REQUEST_SEARCH 41u
-#define RESPONSE_SEARCH 30u
+// The two enum tags, counted from `crates/ebook-abi/src/protocol.rs`. They are
+// ordinal — a variant inserted anywhere before `Search` moves them — so they
+// are checked against the engine, not assumed:
+//   grep -n "enum Request" -A 400 .../protocol.rs | grep -c "^    [A-Z]"
+#define REQUEST_SEARCH 42u
+#define RESPONSE_SEARCH 29u
 
 // One hit as the engine sent it. Strings are copies: the response buffer is
 // freed as soon as it has been read.

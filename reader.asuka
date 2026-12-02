@@ -869,19 +869,20 @@ component Reader(book: lib.Book) {
     return true
   }
 
-  /// A band is smaller than the viewport: one screen per bitmap makes every
-  /// band boundary a large image upload. 512 DIP keeps each one small, and a
-  /// few of them fit around the visible screen. Text is a few milliseconds a
-  /// band; a band with a picture in it pays one full decode the first time
-  /// (that is what the engine's picture cache and `setLimits` are for).
+  /// A band is much smaller than the viewport: the engine's cost grew with the
+  /// band's height (measured: 400pt ≈ 2.4ms at 3x, 16pt ≈ 0.12ms on this
+  /// machine, i.e. 0.025ms + 0.006ms a point), and a phone is about ten times
+  /// that. 256 DIP is ~1ms here and ~10ms there for the text pass, which is
+  /// what a band boundary costs while a finger is moving; 512 would be twice
+  /// that and arrive half as often, so the pauses were twice as long.
   /// The cap is the engine's pixel budget per band: past it the engine
   /// refuses the band, and a refused band is a band that never fills in.
   fn scrollTileHeight() -> float {
-    if frame.width <= 0 { return 400 }
+    if frame.width <= 0 { return 256 }
     let cap = 8_000_000.0 / (frame.width * scale * scale)
-    let height = if frame.height < 512 { frame.height } else { 512.0 }
+    let height = if frame.height < 256 { frame.height } else { 256.0 }
     let capped = if height < cap { height } else { cap }
-    return if capped < 256 { 256.0 } else { capped }
+    return if capped < 128 { 128.0 } else { capped }
   }
 
   fn savePlace() {
