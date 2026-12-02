@@ -57,6 +57,8 @@ workflows:
       vars:
         ENGINE_VERSION: v0.10.1
         LEGADO_VERSION: v0.4.1
+        # 0.3 去掉了 std/fs 和 @platform，整个工程都用这两个；钉在最后一个 0.2。
+        ASUKA_VERSION: v0.2.15
     cache: *asuka_cache
     when: *skip_docs
     triggering:
@@ -101,6 +103,8 @@ workflows:
       vars:
         ENGINE_VERSION: v0.10.1
         LEGADO_VERSION: v0.4.1
+        # 0.3 去掉了 std/fs 和 @platform，整个工程都用这两个；钉在最后一个 0.2。
+        ASUKA_VERSION: v0.2.15
     cache: *asuka_cache
     when: *skip_docs
     triggering:

@@ -36,6 +36,11 @@ env:
   # non-prerelease; a tag pins one.
   ENGINE_VERSION: v0.10.1
   LEGADO_VERSION: v0.4.1
+  # The language moved under the app: 0.3 dropped `std/fs` and `@platform`,
+  # which every file here uses. This is the last 0.2 release — the one the
+  # code is written against — pinned so a new asuka release can't turn the
+  # build red on its own. Migrating to 0.3 is its own change.
+  ASUKA_VERSION: v0.2.15
 
 # A newer push on the same branch cancels the run before it: a macOS runner is
 # the expensive part.

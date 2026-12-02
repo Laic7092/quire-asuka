@@ -15,6 +15,11 @@ permissions:
 env:
   # The engine release to build against: github.com/Laic7092/ebook-engine.
   ENGINE_VERSION: v0.10.1
+  # The language moved under the app: 0.3 dropped `std/fs` and `@platform`,
+  # which every file here uses. This is the last 0.2 release — the one the
+  # code is written against — pinned so a new asuka release can't turn the
+  # build red on its own. Migrating to 0.3 is its own change.
+  ASUKA_VERSION: v0.2.15
 
 concurrency:
   group: android-${{ github.ref }}
