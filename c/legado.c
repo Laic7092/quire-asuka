@@ -10,14 +10,20 @@
 // needs its HTTP client); replace, RSS source parsing and the cancel call work
 // without one, and read their error from the engine's per-thread record.
 //
+// 0.5.0 changed the answers' ownership: every non-NULL `char *` the engine
+// returns belongs to the caller now, and `legado_free` releases it (the old
+// "valid until the next call on this thread" pointer is gone). 0.5.1 is the
+// version built here. The engine's answer is copied into this file's own
+// per-thread buffer and then freed, because Asuka reads a returned CString
+// without releasing it.
+//
 // A platform with the engine's static library built (Linux, macOS, an iPhone,
 // Android, Windows) compiles the calls below; one without it (the iOS
 // simulator, the web) compiles the same functions as answers saying so, so the
 // app still builds and says book sources aren't available there.
 //
-// The `const char *` answers are copies in a buffer of the calling thread:
-// legado-engine's own pointer is only valid until its next call, and another
-// thread's call may come at any time. The app copies the string at once.
+// The answers handed to Asuka are this file's per-thread buffer, not the
+// engine's: the engine's copy is released as soon as it is copied.
 
 #include <stdint.h>
 #include <stdio.h>
@@ -79,12 +85,21 @@ static const char *keep(const char *text) {
   return answer;
 }
 
+/// Copy the answer into the calling thread's buffer and release the engine's
+/// copy: 0.5.0 made every non-NULL answer the caller's, and a thread's answer
+/// buffer here lives until the thread's next call.
+static const char *keep_free(char *text) {
+  if (text == NULL) return NULL;
+  const char *copy = keep(text);
+  legado_free(text);
+  return copy;
+}
+
 static void remember_failure(LegadoEngine *engine) {
-  const char *reason = legado_last_error(engine);
-  if (reason == NULL || reason[0] == '\0') {
-    reason = "legado-engine failed";
-  }
-  snprintf(failure, sizeof failure, "%s", reason);
+  char *reason = legado_last_error(engine);
+  snprintf(failure, sizeof failure, "%s",
+           reason != NULL && reason[0] != '\0' ? reason : "legado-engine failed");
+  legado_free(reason);
 }
 
 /// The first operation opens with no storage directory if the app hasn't
@@ -94,9 +109,10 @@ static int open_locked(void) {
   if (legado_handle != NULL) return 1;
   legado_handle = legado_open(NULL);
   if (legado_handle == NULL) {
-    const char *reason = legado_last_error(NULL);
+    char *reason = legado_last_error(NULL);
     snprintf(failure, sizeof failure, "%s",
              reason != NULL && reason[0] != '\0' ? reason : "the engine did not open");
+    legado_free(reason);
     return 0;
   }
   return 1;
@@ -130,7 +146,16 @@ static char *open_config(const char *dir) {
   return json;
 }
 
-const char *quire_legado_version(void) { return legado_version(); }
+/// The engine's version, copied: `legado_version` hands the caller a string
+/// it owns (0.5.0), and Asuka reads the answer without freeing it.
+const char *quire_legado_version(void) {
+  static QUIRE_THREAD_LOCAL char version[64] = "";
+  char *text = legado_version();
+  snprintf(version, sizeof version, "%s",
+           text != NULL ? text : "legado-engine (unknown)");
+  legado_free(text);
+  return version;
+}
 
 int32_t quire_legado_available(void) { return 1; }
 
@@ -149,9 +174,10 @@ int32_t quire_legado_open(const char *storage_dir) {
       legado_handle = legado_open(NULL);
     }
     if (legado_handle == NULL) {
-      const char *reason = legado_last_error(NULL);
+      char *reason = legado_last_error(NULL);
       snprintf(failure, sizeof failure, "%s",
                reason != NULL && reason[0] != '\0' ? reason : "the engine did not open");
+      legado_free(reason);
       ok = 0;
     }
   }
@@ -194,7 +220,7 @@ static int parallel_calls = -1;
 
 static int can_run_parallel(void) {
   if (parallel_calls >= 0) return parallel_calls;
-  const char *version = legado_version();
+  char *version = legado_version();
   int major = 0;
   int minor = 0;
   if (version != NULL &&
@@ -203,6 +229,7 @@ static int can_run_parallel(void) {
   } else {
     parallel_calls = 0;
   }
+  legado_free(version);
   return parallel_calls;
 }
 
@@ -235,9 +262,9 @@ const char *quire_legado_search(const char *source, const char *key, int32_t pag
   int locked = 0;
   LegadoEngine *engine = begin_call(&locked);
   if (engine == NULL) return NULL;
-  const char *text = legado_search(engine, source, key, page);
+  char *text = legado_search(engine, source, key, page);
   if (text == NULL) remember_failure(engine);
-  const char *copy = text != NULL ? keep(text) : NULL;
+  const char *copy = keep_free(text);
   end_call(locked);
   return copy;
 }
@@ -246,9 +273,9 @@ const char *quire_legado_explore(const char *source, const char *url) {
   int locked = 0;
   LegadoEngine *engine = begin_call(&locked);
   if (engine == NULL) return NULL;
-  const char *text = legado_explore(engine, source, url);
+  char *text = legado_explore(engine, source, url);
   if (text == NULL) remember_failure(engine);
-  const char *copy = text != NULL ? keep(text) : NULL;
+  const char *copy = keep_free(text);
   end_call(locked);
   return copy;
 }
@@ -262,9 +289,9 @@ const char *quire_legado_explore_page(const char *source, const char *url,
   int locked = 0;
   LegadoEngine *engine = begin_call(&locked);
   if (engine == NULL) return NULL;
-  const char *text = legado_explore_page(engine, source, url, key, page);
+  char *text = legado_explore_page(engine, source, url, key, page);
   if (text == NULL) remember_failure(engine);
-  const char *copy = text != NULL ? keep(text) : NULL;
+  const char *copy = keep_free(text);
   end_call(locked);
   return copy;
 }
@@ -273,9 +300,9 @@ const char *quire_legado_info(const char *source, const char *book_url) {
   int locked = 0;
   LegadoEngine *engine = begin_call(&locked);
   if (engine == NULL) return NULL;
-  const char *text = legado_info(engine, source, book_url);
+  char *text = legado_info(engine, source, book_url);
   if (text == NULL) remember_failure(engine);
-  const char *copy = text != NULL ? keep(text) : NULL;
+  const char *copy = keep_free(text);
   end_call(locked);
   return copy;
 }
@@ -284,9 +311,9 @@ const char *quire_legado_toc(const char *source, const char *book_json) {
   int locked = 0;
   LegadoEngine *engine = begin_call(&locked);
   if (engine == NULL) return NULL;
-  const char *text = legado_toc(engine, source, book_json);
+  char *text = legado_toc(engine, source, book_json);
   if (text == NULL) remember_failure(engine);
-  const char *copy = text != NULL ? keep(text) : NULL;
+  const char *copy = keep_free(text);
   end_call(locked);
   return copy;
 }
@@ -296,9 +323,9 @@ const char *quire_legado_content(const char *source, const char *book_json,
   int locked = 0;
   LegadoEngine *engine = begin_call(&locked);
   if (engine == NULL) return NULL;
-  const char *text = legado_content(engine, source, book_json, chapter_json);
+  char *text = legado_content(engine, source, book_json, chapter_json);
   if (text == NULL) remember_failure(engine);
-  const char *copy = text != NULL ? keep(text) : NULL;
+  const char *copy = keep_free(text);
   end_call(locked);
   return copy;
 }
@@ -312,9 +339,9 @@ const char *quire_legado_download(const char *source, const char *url,
   int locked = 0;
   LegadoEngine *engine = begin_call(&locked);
   if (engine == NULL) return NULL;
-  const char *text = legado_download(engine, source, url, dest_path);
+  char *text = legado_download(engine, source, url, dest_path);
   if (text == NULL) remember_failure(engine);
-  const char *copy = text != NULL ? keep(text) : NULL;
+  const char *copy = keep_free(text);
   end_call(locked);
   return copy;
 }
@@ -328,9 +355,9 @@ const char *quire_legado_eval(const char *source, const char *script,
   int locked = 0;
   LegadoEngine *engine = begin_call(&locked);
   if (engine == NULL) return NULL;
-  const char *text = legado_eval(engine, source, script, input, base_url);
+  char *text = legado_eval(engine, source, script, input, base_url);
   if (text == NULL) remember_failure(engine);
-  const char *copy = text != NULL ? keep(text) : NULL;
+  const char *copy = keep_free(text);
   end_call(locked);
   return copy;
 }
@@ -342,9 +369,9 @@ const char *quire_legado_set_cookie(const char *source, const char *url,
   int locked = 0;
   LegadoEngine *engine = begin_call(&locked);
   if (engine == NULL) return NULL;
-  const char *text = legado_set_cookie(engine, source, url, cookie);
+  char *text = legado_set_cookie(engine, source, url, cookie);
   if (text == NULL) remember_failure(engine);
-  const char *copy = text != NULL ? keep(text) : NULL;
+  const char *copy = keep_free(text);
   end_call(locked);
   return copy;
 }
@@ -353,9 +380,9 @@ const char *quire_legado_cookie_header(const char *source, const char *url) {
   int locked = 0;
   LegadoEngine *engine = begin_call(&locked);
   if (engine == NULL) return NULL;
-  const char *text = legado_cookie_header(engine, source, url);
+  char *text = legado_cookie_header(engine, source, url);
   if (text == NULL) remember_failure(engine);
-  const char *copy = text != NULL ? keep(text) : NULL;
+  const char *copy = keep_free(text);
   end_call(locked);
   return copy;
 }
@@ -368,9 +395,9 @@ const char *quire_legado_eval_rule(const char *source, const char *rule,
   int locked = 0;
   LegadoEngine *engine = begin_call(&locked);
   if (engine == NULL) return NULL;
-  const char *text = legado_eval_rule(engine, source, rule, body, base_url);
+  char *text = legado_eval_rule(engine, source, rule, body, base_url);
   if (text == NULL) remember_failure(engine);
-  const char *copy = text != NULL ? keep(text) : NULL;
+  const char *copy = keep_free(text);
   end_call(locked);
   return copy;
 }
@@ -385,9 +412,9 @@ const char *quire_legado_import(const char *text) {
   LegadoEngine *engine = begin_call(&locked);
   // A NULL engine is still allowed here: legado_import decodes inline
   // payloads itself, and its error record needs no handle either.
-  const char *answer_text = legado_import(engine, text);
+  char *answer_text = legado_import(engine, text);
   if (answer_text == NULL) remember_failure(engine);
-  const char *copy = answer_text != NULL ? keep(answer_text) : NULL;
+  const char *copy = keep_free(answer_text);
   end_call(locked);
   return copy;
 }
@@ -395,22 +422,22 @@ const char *quire_legado_import(const char *text) {
 /// Replace rules (净化) over text already in hand: no network and no handle.
 const char *quire_legado_replace(const char *rules, const char *text,
                                  const char *context, const char *target) {
-  const char *answer_text = legado_replace(rules, text, context, target);
+  char *answer_text = legado_replace(rules, text, context, target);
   if (answer_text == NULL) {
     remember_failure(NULL);
     return NULL;
   }
-  return keep(answer_text);
+  return keep_free(answer_text);
 }
 
 /// A list of RSS sources, as the summaries `legado_rss_sources` returns.
 const char *quire_legado_rss_sources(const char *json) {
-  const char *answer_text = legado_rss_sources(json);
+  char *answer_text = legado_rss_sources(json);
   if (answer_text == NULL) {
     remember_failure(NULL);
     return NULL;
   }
-  return keep(answer_text);
+  return keep_free(answer_text);
 }
 
 /// One list page of an RSS source: `{"articles":[…],"nextUrl":…}`.
@@ -418,9 +445,9 @@ const char *quire_legado_rss_articles(const char *source, const char *sort_url) 
   int locked = 0;
   LegadoEngine *engine = begin_call(&locked);
   if (engine == NULL) return NULL;
-  const char *answer_text = legado_rss_articles(engine, source, sort_url);
+  char *answer_text = legado_rss_articles(engine, source, sort_url);
   if (answer_text == NULL) remember_failure(engine);
-  const char *copy = answer_text != NULL ? keep(answer_text) : NULL;
+  const char *copy = keep_free(answer_text);
   end_call(locked);
   return copy;
 }
@@ -430,9 +457,9 @@ const char *quire_legado_rss_content(const char *source, const char *article) {
   int locked = 0;
   LegadoEngine *engine = begin_call(&locked);
   if (engine == NULL) return NULL;
-  const char *answer_text = legado_rss_content(engine, source, article);
+  char *answer_text = legado_rss_content(engine, source, article);
   if (answer_text == NULL) remember_failure(engine);
-  const char *copy = answer_text != NULL ? keep(answer_text) : NULL;
+  const char *copy = keep_free(answer_text);
   end_call(locked);
   return copy;
 }

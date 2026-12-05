@@ -1,25 +1,7 @@
-/*
- * legado-engine: the Legado (阅读 3.0) book-source engine behind a C ABI.
- *
- * A handle owns the HTTP clients (cookies, proxy), the rule engine, the
- * JavaScript runtime and the variable store. It may be used from several
- * threads at once: JS context, active source and request context are
- * thread-local; cookies, clients and JS storage are locked.
- *
- * Every returned const char* is UTF-8, owned by the engine and valid until the
- * next call on the same thread (legado_sources: until the next
- * legado_sources call). Copy it to keep it. NULL means the call failed; read
- * legado_last_error.
- *
- * Cancellation: legado_cancel() stops what the handle is doing, from any
- * thread. Cancelled calls return NULL with legado_last_error() exactly
- * LEGADO_CANCELLED; calls started afterwards run normally.
- *
- * Build: cargo build --release --lib -> target/release/liblegado_engine.a
- */
 #ifndef LEGADO_ENGINE_H
 #define LEGADO_ENGINE_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -27,157 +9,129 @@ extern "C" {
 #endif
 
 typedef struct LegadoEngine LegadoEngine;
+/* A cancellation scope for one call (see below). */
+typedef struct LegadoCancel LegadoCancel;
 
-/* legado_last_error() of a cancelled call; compare with strcmp. */
 #define LEGADO_CANCELLED "cancelled"
 
-const char *legado_version(void);
-
-/*
- * Open the engine. config_json may be NULL, or:
- *   {"storageDir": "/path", "proxy": null, "timeoutSecs": 15,
- *    "userNs": "app", "direct": false}
- *
- * storageDir holds per-source cookie jars, source variables and java.cacheFile
- * data; without it they live in memory. userNs scopes those files. direct
- * ignores the system proxy.
- *
- * timeoutSecs is the total budget of one request (default 15); connecting is
- * capped at 10s and a stalled read at 60s. legado_download ignores it: 30
- * minutes total, giving up only when the connection stalls for 60s.
- *
- * Returns NULL on failure; legado_last_error(NULL) says why.
+/* ---- memory ---------------------------------------------------------------
+ * Every non-NULL char* returned by this library is a copy the caller owns.
+ * Release it with legado_free(), even legado_version() and legado_last_error().
+ * Byte buffers from legado_image() go through legado_free_bytes(). A NULL
+ * return means the call failed; ask legado_last_error()/legado_last_error_code().
+ * Passing NULL to either free function is a no-op.
  */
+void legado_free(char *text);
+void legado_free_bytes(uint8_t *data, size_t len);
+
+char *legado_version(void);
+
 LegadoEngine *legado_open(const char *config_json);
 void legado_close(LegadoEngine *engine);
 
-/*
- * Cancel every call this handle is running and return immediately. Safe from
- * any thread, including while another thread is inside a call, and safe before
- * any call was made. Not sticky: later calls run normally.
- */
+/* Stops every call in flight on the engine. The next call starts clean. */
 void legado_cancel(LegadoEngine *engine);
 
-/* The last error of this handle (empty when none), valid until the next call. */
-const char *legado_last_error(const LegadoEngine *engine);
+/* Binds a fresh token to the calling thread. Calls started on that thread until
+ * legado_cancel_scope_free() also watch it, so
+ *   LegadoCancel *scope = legado_cancel_scope_new(engine);
+ *   ... legado_cancel_scope_cancel(scope) from another thread ...
+ * stops exactly those calls and leaves the rest of the engine running.
+ * Create and free it on the thread that runs the calls; cancel it from anywhere.
+ * legado_cancel() stops them too, and never poisons the engine. */
+LegadoCancel *legado_cancel_scope_new(LegadoEngine *engine);
+void legado_cancel_scope_cancel(LegadoCancel *scope);
+void legado_cancel_scope_free(LegadoCancel *scope);
 
-/*
- * Parse a source list (an array or a single object) into a JSON array of
- * {name, url, group, kind, enabled, comment, searchUrl, exploreUrl, hasJs}.
- * Entries without a bookSourceUrl are skipped. NULL on failure.
- */
-const char *legado_sources(const char *json);
+/* The last failure on this thread, empty after a successful call. */
+char *legado_last_error(const LegadoEngine *engine);
 
-/* One page of search results: a JSON array of SearchBook fields. */
-const char *legado_search(LegadoEngine *engine, const char *source_json,
+/* "cancelled", "timeout", "network", "http_status", "rule", "login",
+ * "config", "unsupported", "internal", or "" after a successful call. */
+char *legado_last_error_code(const LegadoEngine *engine);
+
+/* One summary per source, including `exploreScreen` (the discover filter panel). */
+char *legado_sources(const char *json);
+
+/* [{"supported": bool, "issues": [...], "warnings": [...]}, ...] — one entry
+ * per source, telling the host up front what this engine will ignore. */
+char *legado_validate_source(const char *json);
+
+char *legado_search(LegadoEngine *engine, const char *source_json,
                     const char *key, int32_t page);
 
-/* First page of an explore category: a JSON array of SearchBook fields. */
-const char *legado_explore(LegadoEngine *engine, const char *source_json,
+char *legado_explore(LegadoEngine *engine, const char *source_json,
                      const char *url);
 
-/*
- * One page of an explore category, filling {{key}} and {{page}} in the
- * category URL (key may be NULL). legado_explore is this call with key="" and
- * page=1, so a host that never calls this one cannot page 发现.
- */
-const char *legado_explore_page(LegadoEngine *engine, const char *source_json,
+char *legado_explore_page(LegadoEngine *engine, const char *source_json,
                           const char *url, const char *key, int32_t page);
 
-/* A book's detail page: a JSON Book (carries tocUrl). */
-const char *legado_info(LegadoEngine *engine, const char *source_json,
+char *legado_info(LegadoEngine *engine, const char *source_json,
                   const char *book_url);
 
-/* All chapters: a JSON array of BookChapter fields. */
-const char *legado_toc(LegadoEngine *engine, const char *source_json,
+char *legado_toc(LegadoEngine *engine, const char *source_json,
                  const char *book_json);
 
-/* One chapter's text; nextContentUrl pages are joined with a newline. */
-const char *legado_content(LegadoEngine *engine, const char *source_json,
+char *legado_content(LegadoEngine *engine, const char *source_json,
                      const char *book_json, const char *chapter_json);
 
-/*
- * Download a file with the source's headers, cookies and proxy to dest_path.
- * Answers {"path":…,"size":123,"contentType":null,"charset":"gb18030","url":…}.
- * Parent directories are created; the file appears atomically (written to
- * .part, then renamed). Bytes are verbatim: parse with the reported charset.
- *
- * This is how download sources (bookSourceType 3) deliver their book:
- * ruleBookInfo.downloadUrls holds one "name::url" per line (bare URL allowed).
- */
-const char *legado_download(LegadoEngine *engine, const char *source_json,
+/* {"chapters": [...], "truncated": bool, "warnings": [...]} */
+char *legado_toc_ex(LegadoEngine *engine, const char *source_json,
+                    const char *book_json);
+
+/* {"text": ..., "title": ..., "images": [...], "nextUrl": ...,
+ *  "truncated": bool, "warnings": [...]}
+ * `images` is filled for comic sources (bookSourceType 2); `legado_content`
+ * returns those urls joined by newlines. */
+char *legado_content_ex(LegadoEngine *engine, const char *source_json,
+                        const char *book_json, const char *chapter_json);
+
+/* {"logs": [...], "login": {values, refresh, reset, login, exploreRefresh},
+ *  "explore": [{"kind": ..., "value": ...}], "warnings": [...]}
+ * Taking the events clears them; read them on the thread that ran the call. */
+char *legado_take_events(LegadoEngine *engine);
+
+/* coverDecodeJs applied to a cover URL: the URL an image loader can use. */
+char *legado_cover(LegadoEngine *engine, const char *source_json,
+                   const char *cover_url);
+
+/* The image bytes, fetched with the source's headers, cookies and proxy.
+ * `referer` may be NULL. `out_len` receives the length (0 on failure); release
+ * the buffer with legado_free_bytes(ptr, len). */
+uint8_t *legado_image(LegadoEngine *engine, const char *source_json,
+                      const char *url, const char *referer, size_t *out_len);
+
+/* HttpTts JSON + text -> {"url", "method", "headers", "body", "charset"}.
+ * The host fetches the URL and plays the audio. `speed` is speakSpeed (5). */
+char *legado_tts_request(LegadoEngine *engine, const char *tts_json,
+                         const char *text, int32_t speed);
+
+char *legado_download(LegadoEngine *engine, const char *source_json,
                       const char *url, const char *dest_path);
 
-/* The source's Cookie header for a URL. */
-const char *legado_cookie_header(LegadoEngine *engine, const char *source_json,
+char *legado_cookie_header(LegadoEngine *engine, const char *source_json,
                            const char *url);
 
-/* Add a Cookie header to the source's jar. */
-const char *legado_set_cookie(LegadoEngine *engine, const char *source_json,
+char *legado_set_cookie(LegadoEngine *engine, const char *source_json,
                         const char *url, const char *cookie);
 
-/* Debug: run a JavaScript rule with the source bindings. */
-const char *legado_eval(LegadoEngine *engine, const char *source_json,
+char *legado_eval(LegadoEngine *engine, const char *source_json,
                   const char *script, const char *input,
                   const char *base_url);
 
-/* Debug: run a full rule (CSS / XPath / JSONPath / JS) against text. */
-const char *legado_eval_rule(LegadoEngine *engine, const char *source_json,
+char *legado_eval_rule(LegadoEngine *engine, const char *source_json,
                        const char *rule, const char *body,
                        const char *base_url);
 
-/*
- * Import a `legado://import/…` share link, URL, base64, gzip payload or raw
- * JSON. engine may be NULL when the payload is inline.
- * Answers {"declaredKind":…, "url":…, "origin":"url|inline|base64",
- *          "bookSources":[…], "rssSources":[…], "replaceRules":[…],
- *          "unknown":0}
- *
- * Arrays hold the original JSON objects (unknown fields survive) classified by
- * shape, so a mixed collection lands in the right buckets; declaredKind is only
- * the link's intent. `unknown` counts objects matching nothing: warn about a
- * partial import instead of pretending it all came through.
- *
- * Deduplicate on bookSourceUrl / sourceUrl; the engine keeps no database.
- */
-const char *legado_import(LegadoEngine *engine, const char *text);
+char *legado_import(LegadoEngine *engine, const char *text);
 
-/*
- * Replace rules (净化) over text. No network, no handle needed.
- *
- * rules_json    a ReplaceRule array
- * context_json  NULL or "", or {"bookName":…,"bookUrl":…,"sourceUrl":…}
- *               for scope / excludeScope matching
- * target        NULL / "content", or "title"
- *
- * Answers {"text":…,"applied":[…],"skipped":[…],"errors":[…]}.
- * Filtered rules ("disabled", "scope", "title", "content", "emptyPattern") and
- * patterns this engine cannot compile are reported, never silently ignored;
- * applied[].changed separates "rewrote the text" from "matched nothing".
- *
- * Feed it the raw text from legado_content: cleaning at read time keeps cached
- * chapters in sync with edits to the rule list.
- */
-const char *legado_replace(const char *rules_json, const char *text,
-                      const char *context_json, const char *target);
+char *legado_replace(const char *rules_json, const char *text,
+                     const char *context_json, const char *target);
 
-/*
- * RSS (订阅源).
- *
- * legado_rss_sources answers, for a list of sources,
- *   {name, url, group, enabled, comment, sortUrl, singleUrl, hasJs}
- * where sortUrl is the category JSON (parse it yourself, as with exploreUrl).
- *
- * legado_rss_articles answers one list page
- *   {"articles":[…], "nextUrl":"…"}
- * with sort_url NULL meaning the source's own sourceUrl.
- *
- * legado_rss_content answers one article's body, following ruleNextPage.
- */
-const char *legado_rss_sources(const char *json);
-const char *legado_rss_articles(LegadoEngine *engine, const char *source_json,
+char *legado_rss_sources(const char *json);
+char *legado_rss_articles(LegadoEngine *engine, const char *source_json,
                           const char *sort_url);
-const char *legado_rss_content(LegadoEngine *engine, const char *source_json,
+char *legado_rss_content(LegadoEngine *engine, const char *source_json,
                          const char *article_json);
 
 #ifdef __cplusplus

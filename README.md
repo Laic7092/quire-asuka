@@ -214,9 +214,9 @@ legado-engine 负责在线书源的规则、JavaScript、cookie 与变量。
 .github/scripts/fetch-engine.sh linux-x64
 .github/scripts/fetch-legado.sh linux-x64
 
-# 固定版本
-ENGINE_VERSION=v0.10.1 .github/scripts/fetch-engine.sh linux-x64
-LEGADO_VERSION=v0.4.1 .github/scripts/fetch-legado.sh linux-x64
+# 固定版本（tag 见各自的 Release）
+ENGINE_VERSION=<tag> .github/scripts/fetch-engine.sh linux-x64
+LEGADO_VERSION=<tag> .github/scripts/fetch-legado.sh linux-x64
 ```
 
 ebook-engine 的下载会校验 Release 中的 `SHA256SUMS`。需要从源码构建时：
@@ -226,14 +226,17 @@ ebook-engine 的下载会校验 Release 中的 `SHA256SUMS`。需要从源码构
 .github/scripts/build-legado.sh linux-x64 ../legado-engine
 ```
 
-CI 通过 `ENGINE_VERSION` / `LEGADO_VERSION` 选择版本，现在钉在 `v0.10.1` / `v0.4.1`：
+CI 通过 `ENGINE_VERSION` / `LEGADO_VERSION` 选择版本（钉在 `codemagic.yaml` 和
+`.github/workflows/` 里）：
 这本书的应用按 ebook-engine 的 C ABI 写（稳定位置、流式章节、高度索引、全文搜索），
 legado-engine 则提供 `legado_open` / `legado_search` / `legado_info` / `legado_toc` / `legado_content`
 这几个调用，0.3.0 又加了 `legado_download`（书源的文件，原样落盘）和 `legado_eval`
 （书源变量与书源自己的登录脚本）。0.4.0 再追加 `legado_explore_page`（发现页翻页）、
 `legado_import`（分享链接 / base64 / gzip / 混合合集）、`legado_replace`（净化）、
-`legado_rss_*`（订阅源）和 `legado_cancel`（叫停进行中的调用）；新增函数都是追加，
-旧调用不变。换版本得先确认这些还在。
+`legado_rss_*`（订阅源）和 `legado_cancel`（叫停进行中的调用）。0.5.0 把返回值的
+所有权交给了调用方：引擎给的每个非 NULL 字符串都要 `legado_free`（字节用
+`legado_free_bytes`），`c/legado.c` 拷贝进自己的线程缓冲后立刻释放。新增函数都是
+追加，旧调用不变。换版本得先确认这些还在。
 
 `asuka.toml` 的 `[c.prebuilt]` 里，`linux-x64`、`macos-arm64`、`macos-x64`、
 `ios-arm64`、`android-arm`、`android-arm64`、`android-x64` 和 `windows-x64` 同时列出
@@ -282,7 +285,7 @@ profile = "Quire Distribution"
 | `tests` | `mac_mini_m2`（Xcode 26.6） | 获取 `macos-arm64` 的两个引擎，运行 `asuka check`、`asuka test`、`asuka test lib` |
 | `ios-ipa` | 同上 | 获取 `ios-arm64` 的两个引擎，构建未签名设备 IPA，`dist/*-unsigned.ipa` 作为 build 的 artifact 下载 |
 
-接入步骤：在 Codemagic 里添加本仓库，它会读到 `codemagic.yaml`；自动构建还需在应用的 Webhooks 设置里建一个 webhook。只有 `.md` 改动的提交由 `when.changeset` 跳过。固定 Xcode 版本改 `definitions` 里的 `xcode`，固定引擎版本把 `ENGINE_VERSION` 写成 tag（如 `v0.9.0`）。
+接入步骤：在 Codemagic 里添加本仓库，它会读到 `codemagic.yaml`；自动构建还需在应用的 Webhooks 设置里建一个 webhook。只有 `.md` 改动的提交由 `when.changeset` 跳过。固定 Xcode 版本改 `definitions` 里的 `xcode`，固定引擎版本把 `ENGINE_VERSION` 写成 tag。
 
 安装方式：
 
