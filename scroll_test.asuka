@@ -215,3 +215,48 @@ test "cancelling a band that isn't being drawn changes nothing" {
   expect(fs.exists(file))
   try? fs.remove(file)
 }
+
+test "a page's bitmap begins with its margins" {
+  let id = openSample()
+  // 12pt above the text, 24 at its left: the page file has them inside it, so
+  // the host's marks are flow coordinates plus these insets. A highlight drawn
+  // at the flow x would sit 24pt left of the words.
+  let margins = engine.Margins(top: 12, right: 24, bottom: 0, left: 24)
+  let began = engine.beginView(id, 390, 844, margins, 1.0, 1.6)
+  expect(began > 0)
+  let file = fs.join([fs.appDir(), "page-insets.eqp"])
+  let drawn = engine.viewRenderPage(
+    id, 0, 0, 1.0,
+    lib.rgbaOf(lib.paletteFor("paper").ink), lib.rgbaOf(lib.paletteFor("paper").paper),
+    false, file,
+  )
+  expect(drawn)
+  let data = try? fs.read(file)
+  let all = data?.count() ?? 0
+  expect(all > 12)
+  let width = (data?.get(4) ?? 0) + ((data?.get(5) ?? 0) << 8)
+  let height = (data?.get(8) ?? 0) + ((data?.get(9) ?? 0) << 8)
+  var minX = width
+  var minY = height
+  var row = 0
+  while row < height {
+    var i = 12 + row * width * 4
+    var col = 0
+    while col < width {
+      if (data?.get(i) ?? 255) < 0x80 && (data?.get(i + 1) ?? 255) < 0x80 {
+        if col < minX { minX = col }
+        if row < minY { minY = row }
+      }
+      i += 4
+      col += 1
+    }
+    row += 1
+  }
+  // No ink in the margins: the file starts at the page's edge, not at the
+  // text column's edge.
+  expect(minX >= 22)
+  expect(minY >= 10)
+  // And there is text on it.
+  expect(minX < 380)
+  expect(minY < 300)
+}

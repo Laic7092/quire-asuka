@@ -1,4 +1,4 @@
-// The book engine, called through its C ABI (ebook-engine 0.13.2's
+// The book engine, called through its C ABI (ebook-engine 0.13.3's
 // `crates/ebook-abi`): it parses EPUB and plain text, lays a chapter out into
 // one content flow with page breakpoints, rasterizes a page (or a whole
 // viewport of that flow) to a file this app shows, and searches a book's
@@ -195,6 +195,12 @@ extern fn quire_view_line_y(engine: Engine?, spine: UInt32, line: UInt32) -> Flo
 extern fn quire_view_anchor_y(engine: Engine?, spine: UInt32, fragment: CString) -> Float32
 extern fn quire_view_progress(engine: Engine?, spine: UInt32, y: Float32) -> Float32
 extern fn quire_view_page_count(engine: Engine?, spine: UInt32) -> UInt32
+extern fn quire_view_page_at(engine: Engine?, spine: UInt32, y: Float32) -> Int32
+extern fn eb_plain_view_fingerprint(engine: Engine?) -> CString
+extern fn eb_plain_view_chapter_progress(engine: Engine?, spine: UInt32, y: Float32) -> Float32
+extern fn eb_plain_view_selection_locator(
+  engine: Engine?, spine: UInt32, a: CString, b: CString,
+) -> Selection?
 extern fn quire_view_page_info(engine: Engine?, spine: UInt32, page: UInt32) -> PageInfo
 extern fn quire_view_page_raw(
   engine: Engine?, spine: UInt32, page: UInt32, scale: Float32,
@@ -388,9 +394,16 @@ pub fn renderPage(id: Engine?, page: int, scale: float, ink: u32, paper: u32, bo
 /// registered: a new font drops the session.
 pub fn beginView(id: Engine?, width: float, height: float, margins: Margins, fontScale: float, lineScale: float, letter: float = 0, word: float = 0, align: int = 0, rules: int = 0, profile: int = 0) -> int {
   if !isOpen(id) { return -1 }
+  // The full frame and its four margins: the engine subtracts the top and
+  // bottom itself. Keep a 64pt floor for a frame smaller than its margins.
+  let frameHeight = if height < margins.top + margins.bottom + 64 {
+    margins.top + margins.bottom + 64
+  } else {
+    height
+  }
   return int(quire_view_begin(
-    id, width, height,
-    0, margins.right, 0, margins.left,
+    id, width, frameHeight,
+    margins.top, margins.right, margins.bottom, margins.left,
     fontScale, lineScale, letter, word, u32(clamping: align),
     u32(clamping: rules), u32(clamping: profile),
   ))
@@ -492,6 +505,25 @@ pub fn viewPageCount(id: Engine?, spine: int) -> int {
   return int(quire_view_page_count(id, u32(clamping: spine)))
 }
 
+/// This view's layout fingerprint: font, type, viewport and margins. "" before
+/// a session starts; safe to put in a page's or a band's file name.
+pub fn viewFingerprint(id: Engine?) -> string {
+  if !isOpen(id) { return "" }
+  return eb_plain_view_fingerprint(id)
+}
+
+/// The page that holds `y` in a chapter; -1 when there's no such chapter.
+pub fn viewPageAt(id: Engine?, spine: int, y: float) -> int {
+  if !isOpen(id) || spine < 0 { return -1 }
+  return int(quire_view_page_at(id, u32(clamping: spine), y))
+}
+
+/// A point as 0…1 of its chapter. Display only: it changes with the layout.
+pub fn viewChapterProgress(id: Engine?, spine: int, y: float) -> float {
+  if !isOpen(id) || spine < 0 { return -1 }
+  return eb_plain_view_chapter_progress(id, u32(clamping: spine), y)
+}
+
 /// One page's box and chapter progress. `start` is the page top in the
 /// chapter's content coordinates: the place a page's window begins.
 pub fn viewPageInfo(id: Engine?, spine: int, page: int) -> PageInfo {
@@ -515,6 +547,13 @@ pub fn viewSelect(id: Engine?, spine: int, aLine: int, aByte: int, bLine: int, b
     u32(clamping: aLine), u32(clamping: aByte),
     u32(clamping: bLine), u32(clamping: bByte),
   )
+}
+
+/// Selects between two engine locators (a quote's two ends) in this layout.
+/// The rectangles are chapter coordinates, like `viewSelect`'s.
+pub fn viewSelectLocator(id: Engine?, spine: int, a: string, b: string) -> Selection? {
+  if !isOpen(id) || spine < 0 || a.isEmpty() { return none }
+  return eb_plain_view_selection_locator(id, u32(clamping: spine), a, b)
 }
 
 /// The engine's resource limits: one page's pixels, and how many bytes of
@@ -770,7 +809,7 @@ pub fn title(id: Engine?) -> string = eb_plain_title(id)
 pub let expectedAbi = 6
 
 /// What the linked library reports: the ABI it was compiled for, and the
-/// library's own version string ("ebook-abi 0.13.2").
+/// library's own version string ("ebook-abi 0.13.3").
 pub fn abiVersion() -> int = int(eb_plain_abi_version())
 pub fn version() -> string = eb_plain_version()
 

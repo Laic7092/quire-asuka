@@ -661,11 +661,16 @@ pub store Library {
   /// A book's bookmarks, in the order they were made.
   pub fn bookmarksOf(book: string) -> [lib.Bookmark] = bookmarks.filter(b => b.book == book)
 
-  /// The bookmark at a place: the same chapter, within a fifth of a percent of
-  /// the same fraction (the two modes count a place slightly differently).
-  pub fn bookmarkAt(book: string, chapter: int, percent: float) -> lib.Bookmark? {
+  /// The bookmark at a place: the same locator when both have one (it survives
+  /// a type change), otherwise the same chapter and a fraction within a fifth
+  /// of a percent (for marks kept before locators).
+  pub fn bookmarkAt(book: string, chapter: int, percent: float, locator: string = "") -> lib.Bookmark? {
     for mark in bookmarks {
       if mark.book != book || mark.chapter != chapter { continue }
+      if !locator.isEmpty() && !mark.locator.isEmpty() {
+        if mark.locator == locator { return mark }
+        continue
+      }
       if (mark.percent - percent).abs() < 0.002 { return mark }
     }
     return none
@@ -676,7 +681,7 @@ pub store Library {
   /// the reader could ask: it's what puts the bookmark back on the same words
   /// after the type has been resized.
   pub fn addBookmark(book: string, chapter: int, percent: float, locator: string = "") {
-    if bookmarkAt(book, chapter, percent) != none { return }
+    if bookmarkAt(book, chapter, percent, locator: locator) != none { return }
     var at = percent
     if at < 0 { at = 0 }
     if at > 1 { at = 1 }
@@ -695,7 +700,7 @@ pub store Library {
   /// The bookmark button's one action: keep the place, or take back the one it
   /// finds there. True when it kept one.
   pub fn toggleBookmark(book: string, chapter: int, percent: float, locator: string = "") -> bool {
-    if let mark = bookmarkAt(book, chapter: chapter, percent: percent) {
+    if let mark = bookmarkAt(book, chapter: chapter, percent: percent, locator: locator) {
       removeBookmark(mark.id)
       return false
     }

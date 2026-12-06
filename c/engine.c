@@ -1,6 +1,6 @@
 // The book engine's C ABI, shaped for Asuka.
 //
-// ebook-engine 0.13.2's scalar surface takes an opaque `EbEngine *` and, for
+// ebook-engine 0.13.3's scalar surface takes an opaque `EbEngine *` and, for
 // layout, a `const EbLayoutOptions *`; a selection is an `EbSelection *` whose
 // rectangles and text only the library can read. Asuka's `extern` passes
 // structs by value and can't read memory behind a `Pointer`, so this file is
@@ -19,7 +19,7 @@
 //   * both release functions have the signature Asuka's `extern type` wants
 //     (one pointer, no result).
 //
-// `ebook_abi.h` beside this file is the 0.13.2 header (ABI 6): the library for
+// `ebook_abi.h` beside this file is the 0.13.3 header (ABI 6): the library for
 // the host is in `lib/<target>/`, and both are the same release. From 0.13.0 a
 // chapter has one layout — a chapter-local content flow plus page breakpoints
 // — so the old `flow_*` names are `view_*` here, and `EbPageInfo` carries the
@@ -309,6 +309,12 @@ float quire_view_progress(EbEngine *engine, uint32_t spine, float y) {
 // 一章在视口里的页数；0 没有这一章。
 uint32_t quire_view_page_count(EbEngine *engine, uint32_t spine) {
     return eb_plain_view_page_count(engine, spine);
+}
+
+// 章内 y 落在哪一页；-1 表示没有这一章（C 这边把 UINT32_MAX 收成 -1）。
+int32_t quire_view_page_at(EbEngine *engine, uint32_t spine, float y) {
+    uint32_t page = eb_plain_view_page_at(engine, spine, y);
+    return page == UINT32_MAX ? -1 : (int32_t)page;
 }
 
 // 一章里一页的元数据（start 是页顶在章内的位置）。

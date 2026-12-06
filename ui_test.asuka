@@ -236,10 +236,10 @@ fn scrollBands() -> [BandFile] {
   return out
 }
 
-fn pagesMatching(tag: string) -> [string] {
+fn pagesMatching(theme: string) -> [string] {
   let dir = "{fs.appDir()}/pages"
   let found = try? fs.walk(dir)
-  return (found ?? []).filter(e => !e.isDir && e.name.contains("-{tag}-r") && e.name.hasSuffix(".eqp")).map(e => e.path)
+  return (found ?? []).filter(e => !e.isDir && !e.name.contains("-band-") && e.name.contains("-{theme}-r") && e.name.hasSuffix(".eqp")).map(e => e.path)
 }
 
 /// How many pixels of a page are the ink's light colour, not the paper's.
@@ -290,16 +290,17 @@ test "the type and the paper are laid out again, into a new page file" {
   await app.idle()
   // The default: 19 points (absolute), 160% line, 100% margins, no letter
   // spacing, and the three Chinese text rules on (r21).
-  let before = pagesMatching("s190-l16-m0-k0-w0-a0-r21-p0-fsans-paper")
+  let before = pagesMatching("paper")
   expect(!before.isEmpty())
 
   // A different size is a different page: it can't be the file the native
-  // view already shows, or the change would wait for a page turn.
+  // view already shows, or the change would wait for a page turn. The name
+  // carries the engine's layout fingerprint, so the new one is a new name.
   lib.size = 24
   await app.idle()
-  let after = pagesMatching("s240-l16-m0-k0-w0-a0-r21-p0-fsans-paper")
-  expect(!after.isEmpty())
-  expect(before[0] != after[0])
+  let after = pagesMatching("paper")
+  let fresh = after.find(p => !before.contains(p)) ?? ""
+  expect(!fresh.isEmpty())
   // The tests share the development store: put it back as it was found.
   lib.size = 19
 }
@@ -313,7 +314,7 @@ test "a page is drawn in the paper and the ink of its theme" {
   let app = mount(Harness(), provide: lib)
   app.tap("散文選")
   await app.idle()
-  let paper = pagesMatching("s190-l16-m0-k0-w0-a0-r21-p0-fsans-paper")
+  let paper = pagesMatching("paper")
   expect(!paper.isEmpty())
   // 纸白: #fbfaf7, the background the engine fills the page with.
   let white = firstPixel(paper[paper.count() - 1])
@@ -324,7 +325,7 @@ test "a page is drawn in the paper and the ink of its theme" {
 
   lib.theme = "night"
   await app.idle()
-  let night = pagesMatching("s190-l16-m0-k0-w0-a0-r21-p0-fsans-night")
+  let night = pagesMatching("night")
   expect(!night.isEmpty())
   // 夜间: #16161a behind text drawn in #d8d6cf — not the light page with the
   // surroundings turned dark.

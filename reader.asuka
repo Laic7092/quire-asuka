@@ -252,7 +252,6 @@ component Reader(book: lib.Book) {
   state pagePath = ""
   state pageStart = 0.0
   state pageHeight = 0.0
-  state pageStarts: [float] = []
   /// A chapter picture being looked at: an image file, and its own pixels.
   state imagePath = ""
   state imageW = 0
@@ -395,7 +394,7 @@ component Reader(book: lib.Book) {
   let noteFill = if library.theme == "night" { #f5b94244 } else { #f5c54266 }
   let findFill = if library.theme == "night" { #6ea8fe55 } else { #0a84ff33 }
   /// The bookmark at the place the reader is, if there is one.
-  let marked = library.bookmarkAt(book.id, chapter: hereChapter, percent: herePercent)
+  let marked = library.bookmarkAt(book.id, chapter: hereChapter, percent: herePercent, locator: placeLocator())
   let currentChapter = hereChapter
 
   // Opens where the book was left, in the chapter (spine) it was left in.
@@ -458,15 +457,9 @@ component Reader(book: lib.Book) {
   /// the text policy, the font, the window's text. A paper change is not in it
   /// — another colour is another picture of the same column.
   fn layoutTag() -> string {
-    let size = (library.size * 10).int()
-    let line = (library.line * 10).int()
-    let margin = (library.margins * 100).int()
-    let letter = (library.letter * 1000).int()
-    let word = (library.word * 1000).int()
-    let rules = library.textRules()
-    let align = library.align
-    let profile = library.profile
-    return "s{size}-l{line}-m{margin}-k{letter}-w{word}-a{align}-r{rules}-p{profile}-f{faceKey(library.face, library.fontFile)}"
+    let tag = engine.viewFingerprint(engineId)
+    // Before a session starts there is no fingerprint; nothing renders then.
+    return if tag.isEmpty() { "none" } else { tag }
   }
 
   /// The paper and the window a picture was drawn from. The text version is
@@ -480,10 +473,22 @@ component Reader(book: lib.Book) {
   fn pageTag() -> string = "{fileTag()}-r{engine.chapterRev(engineId, spine)}"
   fn bandTag(chapter: int) -> string = "{fileTag()}-r{engine.chapterRev(engineId, chapter)}"
 
+  /// What the session should be laid out as. It cannot use the fingerprint:
+  /// the fingerprint describes the session that exists, so a type change would
+  /// not be seen as a change and the session would keep the old type.
   fn viewKey() -> string {
+    let size = (library.size * 10).int()
+    let line = (library.line * 10).int()
+    let margin = (library.margins * 100).int()
+    let letter = (library.letter * 1000).int()
+    let word = (library.word * 1000).int()
+    let rules = library.textRules()
+    let align = library.align
+    let profile = library.profile
+    let face = faceKey(library.face, library.fontFile)
     // The text version is not here: a chapter whose body arrives is measured
     // again in place (`syncMounted`), it does not rebuild the session.
-    return "{layoutTag()}:{frame.width.int()}x{contentHeight().int()}:{windowBase}"
+    return "s{size}-l{line}-m{margin}-k{letter}-w{word}-a{align}-r{rules}-p{profile}-f{face}:{frame.width.int()}x{contentHeight().int()}:{windowBase}"
   }
 
   /// Opens the session, or resets it when the viewport, the type or the text
@@ -497,7 +502,7 @@ component Reader(book: lib.Book) {
     if columnReady && viewedKey == key { return }
     columnReady = false
     let count = engine.beginView(
-      engineId, frame.width, contentHeight(), pageMargins,
+      engineId, frame.width, frame.height, pageMargins,
       fontScaleFor(engineId, library.size), library.line,
       library.letter * library.size, library.word * library.size,
       align: library.align, rules: library.textRules(), profile: library.profile,
@@ -536,22 +541,6 @@ component Reader(book: lib.Book) {
   }
 
   fn chapterHeight(chapter: int) -> float = engine.viewChapter(engineId, chapter)
-
-  fn pageStartsOf(chapter: int) -> [float] {
-    var out: [float] = []
-    for i in 0..<engine.viewPageCount(engineId, chapter) {
-      out.push(engine.viewPageInfo(engineId, chapter, i).start)
-    }
-    return out
-  }
-
-  fn pageAt(starts: [float], y: float) -> int {
-    var index = 0
-    for i in 0..<starts.count() {
-      if starts[i] <= y + 0.5 { index = i } else { break }
-    }
-    return index
-  }
 
   /// A chapter's text changed under the column (an online book's body arrived,
   /// or a window was replaced). Re-measure the mounted chapters and put the
@@ -704,11 +693,18 @@ component Reader(book: lib.Book) {
     settled = true
     passTick += 1
     hereChapter = windowBase + chapter
-    herePercent = if h > 0 { at / h } else { 0 }
+    herePercent = percentInChapter(chapter, at)
     shownPercent = percentOf(chapter, at)
     refreshMarks(visibleChapters())
     refreshFind()
     announceReady()
+  }
+
+  /// 章内 0…1，只用于显示：排版/字号一变它就变，位置本身存 locator。
+  fn percentInChapter(chapter: int, y: float) -> float {
+    let p = engine.viewChapterProgress(engineId, chapter, y)
+    if p < 0 { return 0 }
+    return if p > 1 { 1 } else { p }
   }
 
   fn percentOf(chapter: int, y: float) -> int {
@@ -820,15 +816,15 @@ component Reader(book: lib.Book) {
     if h <= 0 { return }
     pages = engine.viewPageCount(engineId, spine)
     if pages <= 0 { return }
-    pageStarts = pageStartsOf(spine)
-    if pageStarts.isEmpty() { return }
     if placeY < 0 { placeY = 0 }
     if placeY > h - 0.5 { placeY = h - 0.5 }
-    page = pageAt(pageStarts, placeY)
+    page = engine.viewPageAt(engineId, spine, placeY)
+    if page < 0 { return }
     if page >= pages { page = pages - 1 }
-    pageStart = pageStarts[page]
-    placeY = pageStart
     let info = engine.viewPageInfo(engineId, spine, page)
+    if info.ok == 0 { return }
+    pageStart = info.start
+    placeY = pageStart
     pageHeight = info.height
     let path = fs.join([
       pagesDir(),
@@ -842,7 +838,7 @@ component Reader(book: lib.Book) {
     clearSelection()
     pagePath = path
     hereChapter = windowBase + spine
-    herePercent = if h > 0 { info.progress } else { 0 }
+    herePercent = percentInChapter(spine, pageStart)
     library.save(book.id, hereChapter, herePercent, locator: placeLocator())
     announceReady()
     refreshMarks([spine])
@@ -853,13 +849,14 @@ component Reader(book: lib.Book) {
   fn placeLocator() -> string {
     if !engine.isOpen(engineId) || windowed || pages <= 0 { return "" }
     if chapterHeight(spine) <= 0 { return "" }
-    return engine.locatorAt(engineId, page, pageMargins.left + 2, 2)
+    return engine.locatorAt(engineId, page, pageMargins.left + 2, pageMargins.top + 2)
   }
 
   /// A place in the column as a stable address.
   fn locatorAt(chapter: int, y: float) -> string {
     if !engine.isOpen(engineId) || windowed { return "" }
-    let hit = engine.viewHit(engineId, chapter, y + 1, pageMargins.left + 2)
+    // view_hit takes flow coordinates: x = 0 is the text column's left edge.
+    let hit = engine.viewHit(engineId, chapter, y + 1, 2)
     if hit.spine < 0 { return "" }
     let range = engine.locatorRange(engineId, hit.line, hit.byte, hit.line, hit.byte)
     return range.split("|").first() ?? ""
@@ -930,8 +927,7 @@ component Reader(book: lib.Book) {
     if library.mode == "scroll" {
       let (chapter, local) = chapterAtContent(contentY())
       if chapter >= 0 {
-        let h = mountedHeight(chapter)
-        let percent = if h > 0 { local / h } else { 0.0 }
+        let percent = percentInChapter(chapter, local)
         if library.toggleBookmark(book.id, chapter: windowBase + chapter, percent: percent, locator: locatorAt(chapter, local)) {
           snackbar("已加书签")
         } else {
@@ -1042,24 +1038,14 @@ component Reader(book: lib.Book) {
     for chapter in chapters {
       if chapterHeight(chapter) <= 0 { continue }
       for note in library.notesInChapter(book.id, chapter: windowBase + chapter) {
-        var aLine = note.startLine
-        var aByte = note.startByte
-        var bLine = note.endLine
-        var bByte = note.endByte
+        var sel: engine.Selection? = none
         if !note.locator.isEmpty() {
-          let start = engine.locate(engineId, note.locator)
-          if start.page < 0 { continue }
-          aLine = start.line
-          aByte = start.byte
-          if !note.endLocator.isEmpty() {
-            let end = engine.locate(engineId, note.endLocator)
-            if end.page >= 0 {
-              bLine = end.line
-              bByte = end.byte
-            }
-          }
+          let end = if note.endLocator.isEmpty() { note.locator } else { note.endLocator }
+          sel = engine.viewSelectLocator(engineId, chapter, note.locator, end)
         }
-        let sel = engine.viewSelect(engineId, chapter, aLine, aByte, bLine, bByte)
+        if sel == none {
+          sel = engine.viewSelect(engineId, chapter, note.startLine, note.startByte, note.endLine, note.endByte)
+        }
         if sel == none { continue }
         if lib.squash(engine.selectionText(sel)) != lib.squash(note.quote) { continue }
         var i = 0
@@ -1102,14 +1088,8 @@ component Reader(book: lib.Book) {
     findRects = []
     if findStart.isEmpty() || !engine.isOpen(engineId) || !columnReady { return }
     if chapterHeight(findChapter) <= 0 { return }
-    let start = engine.locate(engineId, findStart)
-    if start.page < 0 { return }
-    var stop = start
-    if !findEnd.isEmpty() {
-      let end = engine.locate(engineId, findEnd)
-      if end.page >= 0 { stop = end }
-    }
-    let sel = engine.viewSelect(engineId, findChapter, int(start.line), int(start.byte), int(stop.line), int(stop.byte))
+    let stop = if findEnd.isEmpty() { findStart } else { findEnd }
+    let sel = engine.viewSelectLocator(engineId, findChapter, findStart, stop)
     if sel == none { return }
     var rects: [FlowMark] = []
     var i = 0
@@ -1178,28 +1158,30 @@ component Reader(book: lib.Book) {
 
   /// Marks in a chapter, clipped to `[fromY, toY]` and moved to the window that
   /// draws it (`originY` is the page's or the band's top).
-  fn highlightsFor(chapter: int, fromY: float, toY: float, originY: float) -> [bookpage.Highlight] {
+  /// 流坐标 → 这一张图的像素：图里带着左边距（页还带着上边距），
+  /// 所以高亮要加回去，不能直接画在流坐标上。
+  fn highlightsFor(chapter: int, fromY: float, toY: float, originY: float, topPad: float) -> [bookpage.Highlight] {
     var out: [bookpage.Highlight] = []
     for mark in marks {
       if mark.chapter != chapter { continue }
       let y0 = if mark.y > fromY { mark.y } else { fromY }
       let y1 = if mark.y + mark.h < toY { mark.y + mark.h } else { toY }
       if y1 <= y0 { continue }
-      out.push(bookpage.Highlight(x: mark.x, y: y0 - originY, w: mark.w, h: y1 - y0, color: noteFill))
+      out.push(bookpage.Highlight(x: mark.x + pageMargins.left, y: y0 - originY + topPad, w: mark.w, h: y1 - y0, color: noteFill))
     }
     for mark in findRects {
       if mark.chapter != chapter { continue }
       let y0 = if mark.y > fromY { mark.y } else { fromY }
       let y1 = if mark.y + mark.h < toY { mark.y + mark.h } else { toY }
       if y1 <= y0 { continue }
-      out.push(bookpage.Highlight(x: mark.x, y: y0 - originY, w: mark.w, h: y1 - y0, color: findFill))
+      out.push(bookpage.Highlight(x: mark.x + pageMargins.left, y: y0 - originY + topPad, w: mark.w, h: y1 - y0, color: findFill))
     }
     for mark in selRects {
       if mark.chapter != chapter { continue }
       let y0 = if mark.y > fromY { mark.y } else { fromY }
       let y1 = if mark.y + mark.h < toY { mark.y + mark.h } else { toY }
       if y1 <= y0 { continue }
-      out.push(bookpage.Highlight(x: mark.x, y: y0 - originY, w: mark.w, h: y1 - y0, color: selectionFill))
+      out.push(bookpage.Highlight(x: mark.x + pageMargins.left, y: y0 - originY + topPad, w: mark.w, h: y1 - y0, color: selectionFill))
     }
     return out
   }
@@ -1256,10 +1238,13 @@ component Reader(book: lib.Book) {
     touch()
     clearSelection()
     clearFind()
-    if page + 1 < pages && page + 1 < pageStarts.count() {
-      placeY = pageStarts[page + 1]
-      showTick += 1
-      return
+    if page + 1 < pages {
+      let next = engine.viewPageInfo(engineId, spine, page + 1)
+      if next.ok != 0 {
+        placeY = next.start
+        showTick += 1
+        return
+      }
     }
     let count = engine.chapterCount(engineId)
     if spine + 1 < count {
@@ -1278,10 +1263,13 @@ component Reader(book: lib.Book) {
     touch()
     clearSelection()
     clearFind()
-    if page > 0 && page - 1 < pageStarts.count() {
-      placeY = pageStarts[page - 1]
-      showTick += 1
-      return
+    if page > 0 {
+      let prev = engine.viewPageInfo(engineId, spine, page - 1)
+      if prev.ok != 0 {
+        placeY = prev.start
+        showTick += 1
+        return
+      }
     }
     if spine > 0 {
       spine = spine - 1
@@ -1409,9 +1397,8 @@ component Reader(book: lib.Book) {
     if library.mode != "scroll" || !columnReady || columnHeight <= 0 { return }
     let (chapter, local) = chapterAtContent(contentY())
     if chapter < 0 { return }
-    let h = mountedHeight(chapter)
     hereChapter = windowBase + chapter
-    herePercent = if h > 0 { local / h } else { 0 }
+    herePercent = percentInChapter(chapter, local)
     let percent = percentOf(chapter, local)
     if percent != shownPercent { shownPercent = percent }
     let count = engine.chapterCount(engineId)
@@ -1929,26 +1916,26 @@ component Reader(book: lib.Book) {
                     grow: 1
                     // 高亮和一页一样画在带子自己的图层里：坐标都是章内的，
                     // 减去这块带子的起点就是它的像素。
-                    highlights: highlightsFor(tile.chapter, tile.localY, tile.localY + tile.height, tile.localY)
+                    highlights: highlightsFor(tile.chapter, tile.localY, tile.localY + tile.height, tile.localY, 0)
                     selecting: selOn
                     scale: scale
                     on press(x, y) {
                       touch()
                       if selOn {
-                        if pointInSelection(tile.chapter, x, tile.localY + y) { return }
+                        if pointInSelection(tile.chapter, x - pageMargins.left, tile.localY + y) { return }
                         clearSelection()
                         return
                       }
                       // 这一块带子属于哪一章，链接就在哪一章里问。
-                      let href = engine.viewLinkAt(engineId, tile.chapter, tile.localY + y, x)
+                      let href = engine.viewLinkAt(engineId, tile.chapter, tile.localY + y, x - pageMargins.left)
                       if !href.isEmpty() {
                         follow(href, tile.chapter)
                       } else {
                         chrome = !chrome
                       }
                     }
-                    on hold(x, y) { beginSelectionAt(tile.chapter, tile.localY + y, x) }
-                    on drag(x, y) { extendSelectionAt(tile.chapter, tile.localY + y, x) }
+                    on hold(x, y) { beginSelectionAt(tile.chapter, tile.localY + y, x - pageMargins.left) }
+                    on drag(x, y) { extendSelectionAt(tile.chapter, tile.localY + y, x - pageMargins.left) }
                     on release { finishSelection() }
                   }
                 }
@@ -1980,25 +1967,24 @@ component Reader(book: lib.Book) {
       // column uses, with the page's top and bottom room as padding.
       View {
         grow: 1
-        padding: [pageMargins.top, 0, 0, 0]
         bookpage.BookPage(path: pagePath) {
           width: frame.width
-          height: pageHeight
+          height: pageHeight + pageMargins.top + pageMargins.bottom
           // 高亮画在页面自己的图层里，不挡触摸；选区在时，拖动直接调整它。
-          highlights: highlightsFor(spine, pageStart, pageStart + pageHeight, pageStart)
+          highlights: highlightsFor(spine, pageStart, pageStart + pageHeight, pageStart, pageMargins.top)
           selecting: selOn
           scale: scale
           on press(x, y) {
             touch()
             // 点选区里面不清它：拖完手一松常常落在这里。点外面才是取消。
             if selOn {
-              if pointInSelection(spine, x, pageStart + y) { return }
+              if pointInSelection(spine, x - pageMargins.left, pageStart + y - pageMargins.top) { return }
               clearSelection()
               return
             }
             // A link is a box on the page: a tap in it goes where it says.
-            let pageY = pageStart + y
-            let href = engine.viewLinkAt(engineId, spine, pageY, x)
+            let pageY = pageStart + y - pageMargins.top
+            let href = engine.viewLinkAt(engineId, spine, pageY, x - pageMargins.left)
             if !href.isEmpty() {
               follow(href, spine)
             } else {
@@ -2012,8 +1998,8 @@ component Reader(book: lib.Book) {
               }
             }
           }
-          on hold(x, y) { beginSelectionAt(spine, pageStart + y, x) }
-          on drag(x, y) { extendSelectionAt(spine, pageStart + y, x) }
+          on hold(x, y) { beginSelectionAt(spine, pageStart + y - pageMargins.top, x - pageMargins.left) }
+          on drag(x, y) { extendSelectionAt(spine, pageStart + y - pageMargins.top, x - pageMargins.left) }
           on release { finishSelection() }
         }
       }
