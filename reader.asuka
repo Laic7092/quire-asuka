@@ -1386,7 +1386,7 @@ component Reader(book: lib.Book) {
   }
 
   // The scroll column: the chapters mounted around the reader, drawn as bands.
-  task("{windowBucket}:{columnReady}:{columnHeight.int()}:{scrollTile.int()}:{frame.width.int()}:{frame.height.int()}:{fileTag()}:{passTick}") {
+  task("{windowBucket}:{columnReady}:{columnHeight.int()}:{scrollTile.int()}:{frame.width.int()}:{frame.height.int()}:{fileTag()}:{passTick}:{chapterRev}") {
     if library.mode != "scroll" || !columnReady || columnHeight <= 0 { return }
     if windowBucket % 64 == 0 {
       await spawn { prunePages(pagesBudget) }
@@ -1980,9 +1980,10 @@ component Reader(book: lib.Book) {
       // column uses, with the page's top and bottom room as padding.
       View {
         grow: 1
-        padding: [pageMargins.top, 0, pageMargins.bottom, 0]
+        padding: [pageMargins.top, 0, 0, 0]
         bookpage.BookPage(path: pagePath) {
-          grow: 1
+          width: frame.width
+          height: pageHeight
           // 高亮画在页面自己的图层里，不挡触摸；选区在时，拖动直接调整它。
           highlights: highlightsFor(spine, pageStart, pageStart + pageHeight, pageStart)
           selecting: selOn
