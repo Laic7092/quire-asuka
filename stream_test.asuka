@@ -83,28 +83,24 @@ test "clearing a fed book leaves it empty and ready for another window" {
   expect(engine.layout(id, 0, 390, 844, streamMargins, 1.0, 1.6) > 0)
 }
 
-test "a fed book is a scroll column like any other" {
+test "a fed book is a column of measured chapters like any other" {
   let id = streamBook("在线书")
   for k in 0..<4 {
     let _n = engine.appendChapter(id, title: "第 {k + 1} 章", text: paragraphsOf(["甲。", "乙。", "丙。", "丁。"]))
   }
-  expect(engine.beginScroll(id, 390, 844, streamMargins, 1.0, 1.6) == 4)
-  let total = engine.flowHeight(id)
-  expect(total > 0)
-  // 后面的章到了：追加一章，列就长一章（引擎给新章一个估计高度）。
+  expect(engine.beginView(id, 390, 844, streamMargins, 1.0, 1.6) == 4)
+  let first = engine.viewChapter(id, 0)
+  expect(first > 0)
+  // 后面的章到了：session 重建，章数跟着长。
   let _n = engine.appendChapter(id, title: "第 5 章", text: paragraphsOf(["戊。"]))
-  expect(engine.flowHeight(id) > total)
-  expect(engine.beginScroll(id, 390, 844, streamMargins, 1.0, 1.6) == 5)
+  expect(engine.beginView(id, 390, 844, streamMargins, 1.0, 1.6) == 5)
 
-  // 换一章的正文：它按占位量过的高度作废，量新正文，列的总高跟着变。
-  let before = engine.flowHeight(id)
+  // 换一章的正文：它量过的高度作废，量新正文。
   var many: [string] = []
   for k in 0..<200 { many.push("第 {k} 句：这一章的正文比占位长得多，要占好几屏。") }
   let _ok = engine.replaceChapter(id, spine: 4, title: "第 5 章", text: paragraphsOf(many))
-  let chapter = engine.flowChapter(id, 4)
-  expect(chapter.ok)
-  expect(chapter.height > 844)
-  expect(engine.flowHeight(id) > before)
+  let chapter = engine.viewChapter(id, 4)
+  expect(chapter > 844)
 }
 
 test "a window's chapters are a slice of the book's" {

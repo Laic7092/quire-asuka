@@ -1,4 +1,4 @@
-// The book engine, called through its C ABI (ebook-engine 0.13.0's
+// The book engine, called through its C ABI (ebook-engine 0.13.1's
 // `crates/ebook-abi`): it parses EPUB and plain text, lays a chapter out into
 // one content flow with page breakpoints, rasterizes a page (or a whole
 // viewport of that flow) to a file this app shows, and searches a book's
@@ -30,7 +30,7 @@ extern fn quire_layout(
   fontScale: Float32, lineScale: Float32, letterPx: Float32, wordPx: Float32, align: UInt32,
   rules: UInt32, profile: UInt32,
 ) -> Int32
-extern fn quire_scroll_begin(
+extern fn quire_view_begin(
   engine: Engine?, width: Float32, height: Float32,
   top: Float32, right: Float32, bottom: Float32, left: Float32,
   fontScale: Float32, lineScale: Float32, letterPx: Float32, wordPx: Float32, align: UInt32,
@@ -106,17 +106,9 @@ extern struct Loc {
 
 /// A flow point as the reader's place: the chapter it's in, how far into that
 /// chapter (0…1) and how far into the book (0…1).
-extern struct RawPlace {
-  /// -1: this y holds no text.
-  spine: Int32
-  within: Float32
-  percent: Float32
-  /// The column's whole height as the engine has it now: the chapters measured
-  /// so far, estimates for the rest. It grows as the reader goes.
-  total: Float32
-}
 
-/// One rectangle of a selection, in the page's own points.
+/// One rectangle of a selection. `select` gives page points; `viewSelect`
+/// gives chapter-flow points (`page` is 0 there).
 extern struct SelectionRect {
   /// 0: no such rectangle.
   ok: Int32
@@ -164,56 +156,55 @@ extern fn eb_plain_page_raw(
   engine: Engine?, page: UInt32, scale: Float32, ink: UInt32, paper: UInt32, bold: bool, path: CString,
 ) -> Int32
 
-/// One chapter in the whole-book scroll session: where it starts in the flow,
-/// how tall it is, and whether it could be laid out at all.
-extern struct ScrollChapter {
-  ok: Int32
-  /// `UInt32.max` for an index out of range.
-  spine: UInt32
-  top: Float32
-  height: Float32
-}
-
-/// Where a point in the scroll column falls in the text.
-extern struct ScrollLoc {
+/// Where a point in the unified view falls in the text: the chapter, the line,
+/// the byte, and the line's box top in the chapter's own coordinates.
+extern struct ViewHit {
   /// -1: nothing there.
   spine: Int32
   line: UInt32
   byte: UInt32
-  /// The line's box top, in the flow coordinates of the column.
+  /// The line's box top, in the chapter's content coordinates.
   y: Float32
 }
 
-/// ---- Continuous scrolling, across chapters ----
+/// ---- The unified view, in chapter coordinates ----
 ///
-/// The engine's view session is chapter-local: a place is a chapter and a
-/// distance into it. The Scroll is one column, so `c/engine.c` keeps the chapter
-/// tops — a prefix sum of the heights the engine reports, estimates until a
-/// chapter has been laid out — and answers these in book coordinates.
-extern fn quire_flow_chapter(engine: Engine?, index: UInt32) -> ScrollChapter
-extern fn quire_flow_total(engine: Engine?) -> Float32
-extern fn quire_flow_spine_at(engine: Engine?, y: Float32) -> Int32
-/// The place on screen changed: a band still being painted drops out in front
-/// of its next picture. Takes no engine lock, so it answers at once even while
-/// a band is being painted.
-extern fn quire_flow_cancel(engine: Engine?)
+/// A place is `(spine, y)`: a chapter and a distance into its content. The
+/// engine owns the layout of a chapter — its content flow and the page
+/// breakpoints in it — and answers page, hit, selection and link questions for
+/// the chapter a call names. There is no book-flow coordinate here: the host
+/// stacks the chapters it shows into its own column.
+extern fn quire_view_chapter(engine: Engine?, spine: UInt32) -> Float32
 /// A band drawn through a lease (`c/engine.c`): the integer `spawn` can carry,
 /// and the release that goes with it.
 extern fn quire_engine_lease(engine: Engine?) -> UInt64
-extern fn quire_flow_band_lease(
-  address: UInt64, y: Float32, height: Float32, scale: Float32,
+extern fn quire_view_band_lease(
+  address: UInt64, spine: UInt32, y: Float32, height: Float32, scale: Float32,
   ink: UInt32, paper: UInt32, bold: bool, skipImages: bool, path: CString,
 ) -> Int32
-/// Where a flow y is, asked through a lease: the chapter, the chapter's own
-/// fraction and the book's, in the one call the painter's lock allows.
-extern fn quire_flow_place_lease(address: UInt64, y: Float32) -> RawPlace
 /// The engine's resource limits: one page's pixels, and the decoded pictures'
 /// bytes. A host whose screen holds several large pictures sets the second.
 extern fn quire_set_limits(engine: Engine?, maxPagePixels: Int64, imageCacheBytes: Int64) -> Int32
-extern fn quire_flow_hit(engine: Engine?, x: Float32, y: Float32) -> ScrollLoc
-extern fn quire_flow_line_y(engine: Engine?, spine: UInt32, line: UInt32) -> Float32
-extern fn quire_flow_anchor_y(engine: Engine?, spine: UInt32, fragment: CString) -> Float32
-extern fn quire_flow_progress(engine: Engine?, y: Float32) -> Float32
+/// The place on screen changed: a band still being painted drops out in front
+/// of its next picture. Takes no engine lock, so it answers at once even while
+/// a band is being painted.
+extern fn quire_view_cancel(engine: Engine?)
+extern fn quire_view_hit(engine: Engine?, spine: UInt32, y: Float32, x: Float32) -> ViewHit
+extern fn quire_view_link_at(engine: Engine?, spine: UInt32, y: Float32, x: Float32) -> CString
+extern fn quire_view_line_y(engine: Engine?, spine: UInt32, line: UInt32) -> Float32
+extern fn quire_view_anchor_y(engine: Engine?, spine: UInt32, fragment: CString) -> Float32
+extern fn quire_view_progress(engine: Engine?, spine: UInt32, y: Float32) -> Float32
+extern fn quire_view_page_count(engine: Engine?, spine: UInt32) -> UInt32
+extern fn quire_view_page_info(engine: Engine?, spine: UInt32, page: UInt32) -> PageInfo
+extern fn quire_view_page_raw(
+  engine: Engine?, spine: UInt32, page: UInt32, scale: Float32,
+  ink: UInt32, paper: UInt32, bold: bool, path: CString,
+) -> Int32
+/// A selection whose rectangles are chapter-flow coordinates (`page` is 0).
+extern fn quire_view_selection(
+  engine: Engine?, spine: UInt32,
+  aLine: UInt32, aByte: UInt32, bLine: UInt32, bByte: UInt32,
+) -> Selection?
 /// 本次会话量过的章高：下次在同样的屏、同样的字下打开，滚动条直接是这个精度。
 extern fn eb_plain_view_index_write(engine: Engine?, path: CString) -> Int32
 extern fn eb_plain_view_index_read(engine: Engine?, path: CString) -> Int32
@@ -390,34 +381,14 @@ pub fn renderPage(id: Engine?, page: int, scale: float, ink: u32, paper: u32, bo
   return eb_plain_page_raw(id, u32(clamping: page), scale, ink, paper, bold, path) == 0
 }
 
-/// One chapter of the scroll column: where it starts in the flow, how tall it
-/// is, and whether it could be laid out (a chapter that can't is height 0 and
-/// doesn't stop the ones after it).
-pub struct FlowChapter {
-  spine: int
-  top: float
-  height: float
-  ok: bool
-}
-
-/// Where a point in the scroll column falls in the text.
-pub struct FlowLoc {
-  /// -1: nothing there.
-  spine: int
-  line: int
-  byte: int
-  /// The line's box top, in flow coordinates.
-  y: float
-}
-
-/// Opens the whole book as one scroll column: the engine keeps chapter tops,
-/// measures heights lazily and renders any band of the flow. Top and bottom
-/// margins are the scroll container's own room, so they're dropped here; left
-/// and right are the text's column. Returns the chapter count, -1/-2 an error.
-/// Call it after the font is registered: a new font drops the session.
-pub fn beginScroll(id: Engine?, width: float, height: float, margins: Margins, fontScale: float, lineScale: float, letter: float = 0, word: float = 0, align: int = 0, rules: int = 0, profile: int = 0) -> int {
+/// Opens (or resets) the unified view at this viewport and type. Top and
+/// bottom margins are the host's own room — a page's padding or the scroll
+/// column's ends — so they're zero here; left and right are the text's column.
+/// Returns the chapter count, -1/-2 an error. Call it after the font is
+/// registered: a new font drops the session.
+pub fn beginView(id: Engine?, width: float, height: float, margins: Margins, fontScale: float, lineScale: float, letter: float = 0, word: float = 0, align: int = 0, rules: int = 0, profile: int = 0) -> int {
   if !isOpen(id) { return -1 }
-  return int(quire_scroll_begin(
+  return int(quire_view_begin(
     id, width, height,
     0, margins.right, 0, margins.left,
     fontScale, lineScale, letter, word, u32(clamping: align),
@@ -425,121 +396,133 @@ pub fn beginScroll(id: Engine?, width: float, height: float, margins: Margins, f
   ))
 }
 
-/// One chapter's place in the column. Asking for chapter i measures that
-/// chapter, and only that one: the ones before it may still be estimates.
-pub fn flowChapter(id: Engine?, index: int) -> FlowChapter {
-  let c = quire_flow_chapter(id, u32(clamping: index))
-  return FlowChapter(
-    spine: if c.spine == u32.max { -1 } else { int(c.spine) },
-    top: c.top, height: c.height, ok: c.ok != 0,
-  )
+/// One chapter's measured content height; -1 when there is no such chapter
+/// (or it can't be laid out). Asking lays that chapter out and only that one.
+pub fn viewChapter(id: Engine?, spine: int) -> float {
+  if !isOpen(id) || spine < 0 { return -1 }
+  return quire_view_chapter(id, u32(clamping: spine))
 }
 
-/// The column's total height in points (the scroll container's content size):
-/// the measured chapters, and estimates for the ones not laid out yet. It grows
-/// into the truth as the reader goes, and "问一次量整本" never happens again.
-/// -1 when there's no session.
-pub fn flowHeight(id: Engine?) -> float = quire_flow_total(id)
-
 /// Writes the heights measured so far, so the next open at this screen and this
-/// type starts where this one ended. The engine checks the key inside: another
-/// book, screen, type or font is not applied.
-pub fn writeScrollIndex(id: Engine?, path: string) -> bool {
+/// type starts from them. The engine checks the key inside: another book,
+/// screen, type or font is not applied.
+pub fn writeViewIndex(id: Engine?, path: string) -> bool {
   if !isOpen(id) { return false }
   return eb_plain_view_index_write(id, path) >= 0
 }
 
 /// Reads them back. False when the file is for another screen, type, font or
-/// book: the column then works from its own estimates.
-pub fn readScrollIndex(id: Engine?, path: string) -> bool {
+/// book.
+pub fn readViewIndex(id: Engine?, path: string) -> bool {
   if !isOpen(id) { return false }
   return eb_plain_view_index_read(id, path) == 1
 }
 
-/// The chapter a flow y falls in; -1 past the end or with no session.
-pub fn flowSpineAt(id: Engine?, y: float) -> int = int(quire_flow_spine_at(id, y))
-
-/// One band of the column at `scale`, written to `path` as EQP1. A band may
-/// cross a chapter: the engine draws each chapter it touches and keeps the
-/// seam in line. Outside the content is paper.
-pub fn flowBand(id: Engine?, y: float, height: float, scale: float, ink: u32, paper: u32, bold: bool, path: string) -> bool {
-  if !isOpen(id) || height <= 0 { return false }
-  return quire_flow_band_lease(quire_engine_lease(id), y, height, scale, ink, paper, bold, false, path) == 0
+/// One band of a chapter at `scale`, written to `path` as EQP1. `y` and
+/// `height` are chapter coordinates; outside the chapter is paper.
+pub fn viewBand(id: Engine?, spine: int, y: float, height: float, scale: float, ink: u32, paper: u32, bold: bool, path: string) -> bool {
+  if !isOpen(id) || spine < 0 || height <= 0 { return false }
+  return quire_view_band_lease(quire_engine_lease(id), u32(clamping: spine), y, height, scale, ink, paper, bold, false, path) == 0
 }
 
 /// One band, drawn on another thread. The handle itself is an extern type and
 /// can't cross to `spawn`; a lease can, and the C call gives it back when the
 /// band is done. `spawn` keeps running if the reader's task is cancelled, so a
 /// band started for a screen the reader has left still finishes safely.
-/// `skipImages` draws the band's letters only, leaving its pictures as paper:
-/// a few milliseconds instead of a decode, so the reader has somewhere to look
-/// while the real band is being made. Returns 0 when the band was written, -3
-/// when the place on screen changed and it was dropped, anything else an error.
-pub async fn renderBand(id: Engine?, y: float, height: float, scale: float, ink: u32, paper: u32, bold: bool, skipImages: bool, path: string) -> int {
-  if !isOpen(id) || height <= 0 { return -1 }
+/// `skipImages` draws the band's letters only, leaving its pictures as paper.
+/// Returns 0 when the band was written, -3 when the place on screen changed and
+/// it was dropped, anything else an error.
+pub async fn renderBand(id: Engine?, spine: int, y: float, height: float, scale: float, ink: u32, paper: u32, bold: bool, skipImages: bool, path: string) -> int {
+  if !isOpen(id) || spine < 0 || height <= 0 { return -1 }
   let lease = quire_engine_lease(id)
   if lease == 0 { return -1 }
   return int(await spawn {
-    return quire_flow_band_lease(lease, y, height, scale, ink, paper, bold, skipImages, path)
+    return quire_view_band_lease(lease, u32(clamping: spine), y, height, scale, ink, paper, bold, skipImages, path)
   })
 }
 
 /// The place on screen changed: a band still being painted exits in front of
-/// its next picture, so the band the reader is looking at now doesn't queue
-/// behind one nobody will see. Takes no lock of its own.
+/// its next picture. Takes no lock of its own.
 pub fn cancelBand(id: Engine?) {
-  quire_flow_cancel(id)
+  quire_view_cancel(id)
 }
 
-/// A flow point as the reader's place: the chapter it's in, how far into that
-/// chapter, and how far into the book. What `flowPlace` answers.
-pub struct FlowPlace {
-  /// -1: this y holds no text.
+/// A point in a chapter's content → its text.
+pub struct ViewLoc {
+  /// -1: nothing there.
   spine: int
-  within: float
-  percent: float
-  /// The column's height as the engine has it now (measured chapters, and
-  /// estimates for the ones not laid out yet); 0 when there's no session.
-  total: float
+  line: int
+  byte: int
+  /// The line's box top, in chapter coordinates.
+  y: float
 }
 
-/// Flow point → the text there (spine -1 when there's none).
-pub fn flowHit(id: Engine?, x: float, y: float) -> FlowLoc {
-  let loc = quire_flow_hit(id, x, y)
-  return FlowLoc(spine: int(loc.spine), line: int(loc.line), byte: int(loc.byte), y: loc.y)
+pub fn viewHit(id: Engine?, spine: int, y: float, x: float) -> ViewLoc {
+  let loc = quire_view_hit(id, u32(clamping: spine), y, x)
+  return ViewLoc(spine: int(loc.spine), line: int(loc.line), byte: int(loc.byte), y: loc.y)
 }
 
-/// A flow y as the reader's place, asked on another thread.
-///
-/// The engine holds one lock, and a band being painted holds it for the whole
-/// paint — tens of milliseconds when the band decodes a picture. Asking this
-/// from the scroll's own frame means waiting there, which is the hitch the
-/// reader feels; asked from a `spawn`, the waiting is a worker thread's.
-pub async fn flowPlace(id: Engine?, y: float) -> FlowPlace {
-  if !isOpen(id) { return FlowPlace(spine: -1, within: 0, percent: 0, total: 0) }
-  let lease = quire_engine_lease(id)
-  if lease == 0 { return FlowPlace(spine: -1, within: 0, percent: 0, total: 0) }
-  let raw = await spawn { return quire_flow_place_lease(lease, y) }
-  return FlowPlace(spine: int(raw.spine), within: raw.within, percent: raw.percent, total: raw.total)
+/// The link at a point in a chapter ("" when there's none).
+pub fn viewLinkAt(id: Engine?, spine: int, y: float, x: float) -> string {
+  if !isOpen(id) || spine < 0 { return "" }
+  return quire_view_link_at(id, u32(clamping: spine), y, x)
+}
+
+/// A chapter's `#fragment` as a y in its content; -1 when it has none.
+pub fn viewAnchorY(id: Engine?, spine: int, fragment: string) -> float {
+  if !isOpen(id) || spine < 0 || fragment.isEmpty() { return -1 }
+  return quire_view_anchor_y(id, u32(clamping: spine), fragment)
+}
+
+/// A line's box top in chapter coordinates; -1 when there's no such line.
+pub fn viewLineY(id: Engine?, spine: int, line: int) -> float {
+  if !isOpen(id) || spine < 0 || line < 0 { return -1 }
+  return quire_view_line_y(id, u32(clamping: spine), u32(clamping: line))
+}
+
+/// A chapter point as 0…1 of the book; -1 on error.
+pub fn viewProgress(id: Engine?, spine: int, y: float) -> float {
+  if !isOpen(id) || spine < 0 { return -1 }
+  return quire_view_progress(id, u32(clamping: spine), y)
+}
+
+/// A chapter's page count at this viewport; 0 when there is no such chapter.
+pub fn viewPageCount(id: Engine?, spine: int) -> int {
+  if !isOpen(id) || spine < 0 { return 0 }
+  return int(quire_view_page_count(id, u32(clamping: spine)))
+}
+
+/// One page's box and chapter progress. `start` is the page top in the
+/// chapter's content coordinates: the place a page's window begins.
+pub fn viewPageInfo(id: Engine?, spine: int, page: int) -> PageInfo {
+  return quire_view_page_info(id, u32(clamping: spine), u32(clamping: page))
+}
+
+/// Rasterizes one page of a chapter into `path`, at `scale` device pixels per
+/// point.
+pub fn viewRenderPage(id: Engine?, spine: int, page: int, scale: float, ink: u32, paper: u32, bold: bool, path: string) -> bool {
+  if !isOpen(id) || spine < 0 { return false }
+  return quire_view_page_raw(id, u32(clamping: spine), u32(clamping: page), scale, ink, paper, bold, path) == 0
+}
+
+/// Selects from `a` to `b` (line and byte in a chapter), in either order. The
+/// snapshot's rectangles are chapter coordinates, so a page adds the page's
+/// start and a scroll tile adds its own y.
+pub fn viewSelect(id: Engine?, spine: int, aLine: int, aByte: int, bLine: int, bByte: int) -> Selection? {
+  if !isOpen(id) || spine < 0 { return none }
+  return quire_view_selection(
+    id, u32(clamping: spine),
+    u32(clamping: aLine), u32(clamping: aByte),
+    u32(clamping: bLine), u32(clamping: bByte),
+  )
 }
 
 /// The engine's resource limits: one page's pixels, and how many bytes of
-/// decoded pictures it keeps. The defaults (4096×4096, 24 MiB) are for a reader
-/// of text with an occasional picture; a screen that shows several large ones
-/// wants more of the second, or they evict each other and decode again.
+/// decoded pictures it keeps.
 pub fn setLimits(id: Engine?, maxPagePixels: int, imageCacheBytes: int) -> bool {
   if !isOpen(id) { return false }
   return quire_set_limits(id, maxPagePixels, imageCacheBytes) == 0
 }
-
-/// A line's box top, in flow coordinates; -1 when there's no such line.
-pub fn flowLineY(id: Engine?, spine: int, line: int) -> float = quire_flow_line_y(id, u32(clamping: spine), u32(clamping: line))
-
-/// A chapter's anchor ("#part-2") in flow coordinates; -1 when it has none.
-pub fn flowAnchorY(id: Engine?, spine: int, fragment: string) -> float = quire_flow_anchor_y(id, u32(clamping: spine), fragment)
-
-/// A flow y as 0…1 of the book; -1 on error.
-pub fn flowProgress(id: Engine?, y: float) -> float = quire_flow_progress(id, y)
 
 /// Where this point in the page falls in the text.
 pub fn hit(id: Engine?, page: int, x: float, y: float) -> Loc = eb_plain_hit(id, u32(clamping: page), x, y)
@@ -581,7 +564,7 @@ pub fn locate(id: Engine?, locator: string) -> Place {
   return Place(page: int(where.page), line: int(where.line), byte: int(where.byte))
 }
 
-/// One rectangle of a selection, in page points.
+/// One rectangle of a selection, in the coordinates of the call that made it.
 pub struct Rect {
   page: int
   x: float
@@ -787,7 +770,7 @@ pub fn title(id: Engine?) -> string = eb_plain_title(id)
 pub let expectedAbi = 6
 
 /// What the linked library reports: the ABI it was compiled for, and the
-/// library's own version string ("ebook-abi 0.13.0").
+/// library's own version string ("ebook-abi 0.13.1").
 pub fn abiVersion() -> int = int(eb_plain_abi_version())
 pub fn version() -> string = eb_plain_version()
 

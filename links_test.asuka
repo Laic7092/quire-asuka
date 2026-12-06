@@ -109,6 +109,55 @@ fn makeEpub(dir: string) throws -> string {
   return file
 }
 
+test "a footnote's anchor is a y, and that y is on the page that holds it" {
+  let dir = fs.join([fs.tempDir(), "quire-anchor-epub"])
+  try? await spawn { try fs.removeAll(dir) }
+  let file = try await spawn { try makeEpub(dir) }
+  let id = engine.open(file)
+  expect(engine.isOpen(id))
+  expect(engine.registerFontBytes(id, data: bundledSerif))
+  let margins = engine.Margins(top: 0, right: 20, bottom: 0, left: 20)
+  expect(engine.beginView(id, 390, 844, margins, 1, 1.6) == 3)
+
+  // 章末的空 <a id="n1"></a>：锚点的 y 在章内、在章的后半程。
+  let height = engine.viewChapter(id, 1)
+  expect(height > 844)
+  let y = engine.viewAnchorY(id, 1, "n1")
+  expect(y > height / 2)
+  expect(y < height)
+
+  // 页是视口切出来的：锚点落在哪一页，就把读者放到哪一页，不是
+  // 「章内几分之几 × 页数」—— 行高不一样，那个乘法会差一页。
+  let pages = engine.viewPageCount(id, 1)
+  expect(pages > 1)
+  var found = -1
+  for i in 0..<pages {
+    let info = engine.viewPageInfo(id, 1, i)
+    if y >= info.start && y < info.start + info.height { found = i }
+  }
+  expect(found >= 0)
+  expect(found > 0)
+
+  // 选区矩形是章内坐标：加上页顶，正好落在这一页的框里。
+  let hit = engine.viewHit(id, 1, y + 1, 60)
+  expect(hit.spine == 1)
+  let sel = engine.viewSelect(id, 1, hit.line, 0, hit.line, 1)
+  if sel != none {
+    for rect in engine.selectionRects(sel) {
+      expect(rect.y >= 0 && rect.y < height)
+      var onPage = false
+      for i in 0..<pages {
+        let info = engine.viewPageInfo(id, 1, i)
+        if rect.y >= info.start && rect.y < info.start + info.height { onPage = true }
+      }
+      expect(onPage)
+    }
+  }
+
+  try? await spawn { try fs.removeAll(dir) }
+  try? await spawn { try fs.remove(file) }
+}
+
 test "a page's link says where it goes" {
   let dir = fs.join([fs.tempDir(), "quire-links-epub"])
   try? await spawn { try fs.removeAll(dir) }

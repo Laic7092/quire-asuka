@@ -1,6 +1,7 @@
-// The engine's scroll column, through the app's own bindings: chapter tops,
-// whole-book height, y → chapter, and a band that crosses a chapter seam. The
-// reader keeps no chapter table of its own, so this is what it relies on.
+// The engine's unified view, through the app's own bindings: a chapter is laid
+// out once, its pages are the viewport's breakpoints in that one content flow,
+// and a band is a window onto the chapter at a (spine, y) place. The reader no
+// longer keeps a book-flow table; these are the questions it does ask.
 
 import std/embed
 import platform/fs
@@ -9,22 +10,27 @@ import ./engine
 import ./lib
 
 let face = embed.bytes("fonts/NotoSerifSC-Regular.woff")
+let viewMargins = engine.Margins(top: 0, right: 24, bottom: 0, left: 24)
 
 /// The sample book, open with a font, as the reader opens it.
 fn openSample() -> engine.Engine? {
   let books = samples()
   let book = books.find(b => b.title == "散文選") ?? books[0]
-  let path = fs.join([fs.appDir(), "scroll-column.txt"])
+  let path = fs.join([fs.appDir(), "view-column.txt"])
   do { try fs.writeText(path, text: book.raw) } catch {}
   let id = engine.open(path)
   let _font = engine.registerFontBytes(id, data: face)
   return id
 }
 
-fn paperFile(name: string, id: engine.Engine?, y: float, height: float) -> string {
+fn openView(id: engine.Engine?) -> int {
+  return engine.beginView(id, 390, 844, viewMargins, 1.0, 1.6)
+}
+
+fn paperFile(name: string, id: engine.Engine?, spine: int, y: float, height: float) -> string {
   let file = fs.join([fs.appDir(), name])
-  let _drawn = engine.flowBand(
-    id, y, height, 2.0,
+  let _drawn = engine.viewBand(
+    id, spine, y, height, 2.0,
     lib.rgbaOf(lib.paletteFor("paper").ink), lib.rgbaOf(lib.paletteFor("paper").paper),
     false, file,
   )
@@ -51,97 +57,138 @@ fn inked(file: string, fromRow: int, toRow: int) -> bool {
   return false
 }
 
-test "the column's chapter tops are the sum of the ones before" {
+test "a chapter is one layout, and its pages are the viewport's breakpoints" {
   let id = openSample()
   expect(engine.isOpen(id))
-  let count = engine.beginScroll(id, 390, 844, engine.Margins(top: 0, right: 24, bottom: 0, left: 24), 1.0, 1.6)
+  let count = openView(id)
   expect(count > 1)
-  // 打开时就有总高：它是估计值，一本书不会为了滚动条排一整本。
-  let estimate = engine.flowHeight(id)
-  expect(estimate > 0)
 
-  var sum = 0.0
-  for c in 0..<count {
-    let chapter = engine.flowChapter(id, c)
-    expect(chapter.ok)
-    expect(chapter.spine == c)
-    expect((chapter.top - sum).abs() < 0.01)
-    expect(chapter.height > 0)
-    sum += chapter.height
+  let first = engine.viewChapter(id, 0)
+  expect(first > 32)
+  let second = engine.viewChapter(id, 1)
+  expect(second > 32)
+  // 越界下标：-1，不是崩溃。
+  expect(engine.viewChapter(id, 99) < 0)
+
+  // 页是同一份流上的切点：第一页从 0 开始，第二页从第一页的高度开始。
+  let pages = engine.viewPageCount(id, 1)
+  expect(pages > 1)
+  let page0 = engine.viewPageInfo(id, 1, 0)
+  let page1 = engine.viewPageInfo(id, 1, 1)
+  expect(page0.ok == 1 && page1.ok == 1)
+  expect(page0.start == 0)
+  expect(page1.start > page0.start)
+  expect(page1.start >= page0.start + page0.height - 16)
+  expect(page0.progress >= 0 && page0.progress < page1.progress)
+  expect(engine.viewPageCount(id, 99) == 0)
+  expect(engine.viewPageInfo(id, 1, 99).ok == 0)
+
+  // 进度：章首 0，章尾 1。
+  expect(engine.viewProgress(id, 0, 0) < 1.0e-6)
+  expect(engine.viewProgress(id, 1, second) > engine.viewProgress(id, 1, 0))
+  expect(engine.viewProgress(id, 1, second) <= 1.0)
+}
+
+test "a point in a chapter hits the line that is there" {
+  let id = openSample()
+  let _count = openView(id)
+  let hit = engine.viewHit(id, 1, 1.0, 60.0)
+  expect(hit.spine == 1)
+  let line = engine.viewLineY(id, 1, hit.line)
+  expect(line >= 0)
+  expect((line - hit.y).abs() < 0.01)
+  // 章内坐标：行盒在章首之后、章高之内。
+  let height = engine.viewChapter(id, 1)
+  expect(line < height)
+  // 没有锚点的书：-1，不是假装有。
+  expect(engine.viewAnchorY(id, 1, "没有这个锚点") < 0)
+  // 没有链接的位置：""。
+  expect(engine.viewLinkAt(id, 1, 1.0, 2.0) == "")
+  // 越界章：没有命中。
+  expect(engine.viewHit(id, 99, 0.0, 0.0).spine < 0)
+}
+
+test "a band is a window inside one chapter" {
+  let id = openSample()
+  let _count = openView(id)
+  let height = engine.viewChapter(id, 1)
+  // 章首的一屏有字，章尾的一屏也有字。
+  let head = paperFile("view-head.eqp", id, 1, 0, 256)
+  expect(fs.exists(head))
+  expect(inked(head, 0, 512))
+  let tail = paperFile("view-tail.eqp", id, 1, height - 128, 128)
+  expect(fs.exists(tail))
+  expect(inked(tail, 0, 256))
+  // 最后一章的章外是纸：没有字，也不失败。
+  let last = _count - 1
+  let lastHeight = engine.viewChapter(id, last)
+  let after = paperFile("view-after.eqp", id, last, lastHeight + 40, 120)
+  expect(fs.exists(after))
+  expect(!inked(after, 0, 240))
+  try? fs.remove(head)
+  try? fs.remove(tail)
+  try? fs.remove(after)
+}
+
+test "a page can be rendered by chapter and index, not by the last layout" {
+  let id = openSample()
+  let _count = openView(id)
+  let file = fs.join([fs.appDir(), "view-page.eqp"])
+  // 先量第 1 章，再画第 0 章：页的 API 不依赖「上次排了哪一章」。
+  let _h = engine.viewChapter(id, 1)
+  let ok = engine.viewRenderPage(
+    id, 0, 0, 2.0,
+    lib.rgbaOf(lib.paletteFor("paper").ink), lib.rgbaOf(lib.paletteFor("paper").paper),
+    false, file,
+  )
+  expect(ok)
+  let data = try? fs.read(file)
+  expect((data?.count() ?? 0) > 12)
+  let width = (data?.get(4) ?? 0) + ((data?.get(5) ?? 0) << 8) + ((data?.get(6) ?? 0) << 16) + ((data?.get(7) ?? 0) << 24)
+  expect(width == 780)
+  try? fs.remove(file)
+}
+
+test "a selection's rectangles are chapter coordinates" {
+  let id = openSample()
+  let _count = openView(id)
+  let hit = engine.viewHit(id, 0, 2.0, 60.0)
+  expect(hit.spine == 0)
+  let sel = engine.viewSelect(id, 0, hit.line, hit.byte, hit.line, int(hit.byte) + 1)
+  if sel != none {
+    expect(!engine.selectionText(sel).isEmpty())
+    let rects = engine.selectionRects(sel)
+    expect(!rects.isEmpty())
+    let height = engine.viewChapter(id, 0)
+    expect(rects[0].y >= 0 && rects[0].y < height)
   }
-  // 每章都实测过之后，总高就是这些章的和：估计让位给了量出来的。
-  let total = engine.flowHeight(id)
-  expect((sum - total).abs() < 0.01)
-
-  // y → chapter, on both sides of a seam.
-  let second = engine.flowChapter(id, 1)
-  expect(engine.flowSpineAt(id, second.top + 10) == 1)
-  expect(engine.flowSpineAt(id, second.top - 10) == 0)
-  // A line's box: the first line sits within one line of the chapter's top
-  // (the leading above it), never before it.
-  let firstLine = engine.flowLineY(id, 1, 0)
-  expect(firstLine >= second.top)
-  expect(firstLine - second.top < 32)
-  expect((engine.flowProgress(id, total / 2) - 0.5).abs() < 0.01)
-}
-
-test "a band across a chapter seam has text from both chapters" {
-  let id = openSample()
-  let _count = engine.beginScroll(id, 390, 844, engine.Margins(top: 0, right: 24, bottom: 0, left: 24), 1.0, 1.6)
-  let second = engine.flowChapter(id, 1)
-  // A band whose middle is the seam: 200pt of the chapter before, 200 after.
-  let y = second.top - 200
-  let file = paperFile("scroll-seam.eqp", id, y, 400)
-  expect(fs.exists(file))
-  // 400pt at 2x is 800 rows; the seam is at row 400.
-  expect(inked(file, 0, 400))
-  expect(inked(file, 400, 800))
-}
-
-test "the reader's place comes back in one question: chapter, fraction, percent, total" {
-  let id = openSample()
-  let _count = engine.beginScroll(id, 390, 844, engine.Margins(top: 0, right: 24, bottom: 0, left: 24), 1.0, 1.6)
-  let second = engine.flowChapter(id, 1)
-  // 章中间一点：章号是它自己的，章内比例在 0 与 1 之间，总高就是排到现在的总高。
-  let y = second.top + second.height / 2
-  let place = await engine.flowPlace(id, y)
-  expect(place.spine == 1)
-  expect(place.within > 0.4 && place.within < 0.6)
-  expect(place.percent > 0 && place.percent < 1)
-  expect((place.total - engine.flowHeight(id)).abs() < 0.01)
-  // 章的开头是 0，不是上一章的 1。
-  let head = await engine.flowPlace(id, second.top + 1)
-  expect(head.spine == 1)
-  expect(head.within < 0.01)
+  // 空的端点没有选区。
+  expect(engine.viewSelect(id, 0, hit.line, 0, hit.line, 0) == none)
 }
 
 test "a band can be drawn without its pictures and then completed" {
   let id = openSample()
-  let _count = engine.beginScroll(id, 390, 844, engine.Margins(top: 0, right: 24, bottom: 0, left: 24), 1.0, 1.6)
-  let text = fs.join([fs.appDir(), "scroll-band-text.eqp"])
-  let full = fs.join([fs.appDir(), "scroll-band-full.eqp"])
+  let _count = openView(id)
+  let text = fs.join([fs.appDir(), "view-band-text.eqp"])
+  let full = fs.join([fs.appDir(), "view-band-full.eqp"])
   try? fs.remove(text)
   try? fs.remove(full)
   let ink = lib.rgbaOf(lib.paletteFor("paper").ink)
   let paper = lib.rgbaOf(lib.paletteFor("paper").paper)
 
-  // 第一版只画字：几毫秒，可以立刻上屏。
-  let first = await engine.renderBand(id, 0, 844, 2.0, ink, paper, false, true, text)
+  let first = await engine.renderBand(id, 0, 0, 844, 2.0, ink, paper, false, true, text)
   expect(first == 0)
   expect(fs.exists(text))
-  // 第二版是完整的同一块：同样的位置、同样的尺寸，直接替换。
   engine.cancelBand(id)
-  let second = await engine.renderBand(id, 0, 844, 2.0, ink, paper, false, false, full)
+  let second = await engine.renderBand(id, 0, 0, 844, 2.0, ink, paper, false, false, full)
   expect(second == 0)
   expect(fs.exists(full))
   let a = try? fs.read(text)
   let b = try? fs.read(full)
   expect((a?.count() ?? 0) > 12)
-  // 样书没有插图：两版逐字节相同，所以「先字后图」对纯文字的一页不做第二次功。
   expect((a?.count() ?? 0) == (b?.count() ?? 0))
 
-  // 没有书就没有带子，也不是 0（0 是「画好了」）。
-  expect(await engine.renderBand(none, 0, 844, 2.0, ink, paper, false, true, text) != 0)
+  expect(await engine.renderBand(none, 0, 0, 844, 2.0, ink, paper, false, true, text) != 0)
   try? fs.remove(text)
   try? fs.remove(full)
 }
@@ -149,20 +196,18 @@ test "a band can be drawn without its pictures and then completed" {
 test "the picture cache can be given more room than the engine's default" {
   let id = openSample()
   expect(engine.setLimits(id, maxPagePixels: 4096 * 4096, imageCacheBytes: 64 * 1024 * 1024))
-  // 不是这本书：说不出话，也不假装成了。
   expect(!engine.setLimits(none, maxPagePixels: 1, imageCacheBytes: 1))
 }
 
 test "cancelling a band that isn't being drawn changes nothing" {
   let id = openSample()
-  let _count = engine.beginScroll(id, 390, 844, engine.Margins(top: 0, right: 24, bottom: 0, left: 24), 1.0, 1.6)
-  // 换代是「下一次别再画旧的那块」，不是「以后都别画」：换代之后照样画得出来。
+  let _count = openView(id)
   engine.cancelBand(id)
   engine.cancelBand(none)
-  let file = fs.join([fs.appDir(), "scroll-after-cancel.eqp"])
+  let file = fs.join([fs.appDir(), "view-after-cancel.eqp"])
   try? fs.remove(file)
   let rc = await engine.renderBand(
-    id, 0, 400, 2.0,
+    id, 0, 0, 400, 2.0,
     lib.rgbaOf(lib.paletteFor("paper").ink), lib.rgbaOf(lib.paletteFor("paper").paper),
     false, false, file,
   )
