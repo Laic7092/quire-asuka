@@ -744,7 +744,7 @@ component Reader(book: lib.Book) {
       return h
     }
     if !openLocator.isEmpty() {
-      let where = engine.locate(engineId, openLocator)
+      let where = engine.viewLocate(engineId, openLocator)
       if where.page >= 0 {
         let y = engine.viewLineY(engineId, spine, int(where.line))
         if y >= 0 {
@@ -1028,8 +1028,8 @@ component Reader(book: lib.Book) {
     selStartLocator = engine.selectionStartLocator(sel)
     selEndSpine = int(end.spine)
     selEndLocator = engine.selectionEndLocator(sel)
-    let startPlace = engine.locate(engineId, selStartLocator)
-    let endPlace = engine.locate(engineId, selEndLocator)
+    let startPlace = engine.viewLocate(engineId, selStartLocator)
+    let endPlace = engine.viewLocate(engineId, selEndLocator)
     selStartLine = startPlace.line
     selStartByte = startPlace.byte
     selEndLine = endPlace.line
@@ -1358,7 +1358,7 @@ component Reader(book: lib.Book) {
     var y = -1.0
     if !locator.isEmpty() {
       chapterHeight(local)
-      let where = engine.locate(engineId, locator)
+      let where = engine.viewLocate(engineId, locator)
       if where.page >= 0 {
         let lineY = engine.viewLineY(engineId, local, int(where.line))
         if lineY >= 0 { y = lineY }

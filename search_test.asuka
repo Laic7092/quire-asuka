@@ -11,6 +11,12 @@ import ./lib
 let searchFace = embed.bytes("fonts/NotoSerifSC-Regular.woff")
 let searchMargins = engine.Margins(top: 28, right: 30, bottom: 28, left: 30)
 
+/// 一次视口设置下，一章的页数（测试里代替旧的 `layout`）。
+fn viewSearchPages(id: engine.Engine?, spine: int, width: float, height: float, margins: engine.Margins, fontScale: float, lineScale: float) -> int {
+  let _count = engine.beginView(id, width, height, margins, fontScale, lineScale)
+  return engine.viewPageCount(id, spine)
+}
+
 /// 样书，带字体，像阅读页那样打开。
 fn searchSample() -> engine.Engine? {
   let books = samples()
@@ -38,11 +44,11 @@ test "a search finds the word, its chapter, and its context" {
   expect(("{first.before}{first.text}{first.after}").contains("雪"))
 
   // 稳定位置：把那一章排版出来，位置落在含这个字的那一行。
-  let pages = engine.layout(id, first.spine, 390, 844, searchMargins, 1.0, 1.6)
+  let pages = viewSearchPages(id, first.spine, 390, 844, searchMargins, 1.0, 1.6)
   expect(pages > 0)
-  let where = engine.locate(id, first.locator())
+  let where = engine.viewLocate(id, first.locator())
   expect(where.page >= 0)
-  let line = engine.lineText(id, int(where.line))
+  let line = engine.viewLineText(id, first.spine, where.line)
   expect(line.contains("雪"))
 }
 
@@ -92,11 +98,11 @@ test "a hit's text is what its two locators name" {
   let found = engine.search(id, "背影")
   expect(!found.hits.isEmpty())
   let hit = found.hits.first()!
-  let _pages = engine.layout(id, hit.spine, 390, 844, searchMargins, 1.0, 1.6)
-  let start = engine.locate(id, hit.locator())
-  let end = engine.locate(id, hit.endLocator())
+  let _pages = viewSearchPages(id, hit.spine, 390, 844, searchMargins, 1.0, 1.6)
+  let start = engine.viewLocate(id, hit.locator())
+  let end = engine.viewLocate(id, hit.endLocator())
   expect(start.page >= 0 && end.page >= 0)
-  let sel = engine.selectLines(id, start.line, start.byte, end.line, end.byte)
+  let sel = engine.viewSelect(id, hit.spine, start.line, start.byte, end.line, end.byte)
   expect(sel != none)
   expect(engine.selectionText(sel) == "背影")
 }

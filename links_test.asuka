@@ -167,7 +167,7 @@ test "a page's link says where it goes" {
   // The face the pages are set in, so the text is laid out at all.
   expect(engine.registerFontBytes(id, data: bundledSerif))
   let margins = engine.Margins(top: 40, right: 20, bottom: 40, left: 20)
-  expect(engine.layout(id, 0, 390, 844, margins, 1, 1.6) > 0)
+  expect(engine.beginView(id, 390, 844, margins, 1, 1.6) > 0)
 
   // The first line is the footnote: ask the page's corner until a point is
   // in the link's box. (No API hands out the boxes themselves.)
@@ -176,14 +176,14 @@ test "a page's link says where it goes" {
     if !href.isEmpty() { break }
     for x in 0..<330 {
       if x % 2 != 0 || y % 2 != 0 { continue }
-      let found = engine.linkAt(id, 0, float(x), float(y))
+      let found = engine.viewLinkAt(id, 0, float(y), float(x))
       if !found.isEmpty() { href = found }
     }
   }
   expect(href == "ch2.xhtml#note")
 
   // Where it goes: the second chapter, at the anchor, not outside the book.
-  let target = engine.resolveLink(id, href)
+  let target = engine.viewResolveLink(id, 0, href)
   expect(target.ok)
   expect(!target.external)
   expect(target.spine == 1)
@@ -191,14 +191,15 @@ test "a page's link says where it goes" {
 
   // The anchor is a line in that chapter, and a line a fraction of it: that
   // is the page the page mode turns to.
-  expect(engine.layout(id, 1, 390, 844, margins, 1, 1.6) > 0)
-  let line = engine.fragmentLine(id, "note")
+  let _h = engine.viewChapter(id, 1)
+  expect(_h > 0)
+  let line = engine.viewFragmentLine(id, 1, "note")
   expect(line >= 0)
-  let at = engine.progress(id, line)
+  let at = engine.viewProgress(id, 1, engine.viewLineY(id, 1, line))
   expect(at >= 0 && at <= 1)
 
   // A URL is outside the book: the reader hands it to the system.
-  let url = engine.resolveLink(id, "https://example.com/a")
+  let url = engine.viewResolveLink(id, 0, "https://example.com/a")
   expect(url.ok)
   expect(url.external)
   expect(url.spine < 0)
@@ -233,29 +234,29 @@ test "an EPUB's bibliography and pictures are the engine's" {
   // 第二张的图：引擎报固有尺寸，原图按 EQP1 交给宿主。
   expect(engine.registerFontBytes(id, data: bundledSerif))
   let margins = engine.Margins(top: 40, right: 20, bottom: 40, left: 20)
-  expect(engine.layout(id, 1, 390, 844, margins, 1, 1.6) > 0)
-  expect(engine.lastChapter(id) == 1)
-  let images = engine.images(id)
+  expect(engine.beginView(id, 390, 844, margins, 1, 1.6) > 0)
+  expect(engine.viewChapter(id, 1) > 0)
+  let images = engine.viewImages(id, 1)
   expect(images.count() == 1)
   expect(images[0].mime == "image/png")
   expect(images[0].width == 8 && images[0].height == 8)
   expect(images[0].alt == "插图")
 
   let path = fs.join([fs.tempDir(), "quire-image.eqp"])
-  expect(engine.writeImage(id, imageId: images[0].id, path: path))
+  expect(engine.viewWriteImage(id, 1, imageId: images[0].id, path: path))
   let raw = try fs.read(path)
   expect(raw.count() > 12)
   expect(raw.slice(0, 4).string() == "EQP1")
 
   // 章末的空 <a id> 也要能定位：它自己不成行，按它后面的文本所在行算。
-  let noteLine = engine.fragmentLine(id, "n1")
+  let noteLine = engine.viewFragmentLine(id, 1, "n1")
   expect(noteLine >= 0)
-  expect(engine.progress(id, noteLine) > 0.4)
+  expect(engine.viewProgress(id, 1, engine.viewLineY(id, 1, noteLine)) > 0.4)
 
   // 只有一张图的章：`height: 96%; width: auto` 不能排成 0×0。
-  expect(engine.layout(id, 2, 390, 844, margins, 1, 1.6) > 0)
+  expect(engine.viewChapter(id, 2) > 0)
   let pagePath = fs.join([fs.tempDir(), "quire-image-page.eqp"])
-  expect(engine.renderPage(id, 0, 1.0, 0x000000ff, 0xffffffff, false, pagePath))
+  expect(engine.viewRenderPage(id, 2, 0, 1.0, 0x000000ff, 0xffffffff, false, pagePath))
   let page = try fs.read(pagePath)
   expect(page.count() > 12)
   var inked = false

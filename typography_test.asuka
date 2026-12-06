@@ -16,11 +16,11 @@ fn quoteBook() -> engine.Engine? {
 }
 
 fn lineThree(id: engine.Engine?, rules: int) -> string {
-  let _pages = engine.layout(
-    id, 0, 200, 600, typeMargins, 1.0, 1.6, 0, 0,
+  let _count = engine.beginView(
+    id, 200, 600, typeMargins, 1.0, 1.6, 0, 0,
     align: 0, rules: rules, profile: 0,
   )
-  return engine.lineText(id, 2)
+  return engine.viewLineText(id, 0, 2)
 }
 
 test "打开标点挤压，行就断在别处" {

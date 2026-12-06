@@ -7,7 +7,7 @@
 // the thin adapter:
 //
 //   * the layout options (size/version + viewport + style) are built here from
-//     scalars, so engine.asuka keeps its flat `layout(...)` call;
+//     scalars, so engine.asuka keeps its flat `beginView(...)` call;
 //   * a selection's parts come back one at a time from its snapshot pointer;
 //   * full-text search (`Request::Search`) is on the postcard face only, so
 //     the request's few bytes are written here and the answer is kept as a
@@ -62,15 +62,6 @@ static EngineLease *engine_leases;
 static size_t engine_lease_count;
 static size_t engine_lease_cap;
 static atomic_flag engine_lease_lock = ATOMIC_FLAG_INIT;
-
-// 旧分页测试的上下文：引擎 0.14 的每个查询都显式带 spine，这里只让还没
-// 迁完的测试少改几行。正式阅读路径不用它。
-static uint32_t last_spine;
-
-int32_t quire_last_spine(EbEngine *engine) {
-    (void)engine;
-    return (int32_t)last_spine;
-}
 
 static bool parse_locator(const char *text, EbLocator *out);
 static const char *format_locator(EbLocator locator);
@@ -188,31 +179,6 @@ static void layout_options(EbLayoutOptions *options, uint32_t spine,
     // 三个文本政策的三态位，和版式档案的选择：0 全是「跟随原书 / 跟随本书」。
     options->text_rules = rules;
     options->profile = profile;
-}
-
-// Lays a chapter out. Since 0.13.0 there is one layout per chapter — the content
-// flow with page breakpoints — and the viewport is all that picks the window.
-int32_t quire_layout(EbEngine *engine, uint32_t spine,
-                     float width, float height, float top, float right,
-                     float bottom, float left, float font_scale,
-                     float line_scale, float letter_px, float word_px,
-                     uint32_t align, uint32_t rules, uint32_t profile) {
-    if (engine == NULL) {
-        return -1;
-    }
-    last_spine = spine;
-    EbLayoutOptions options;
-    layout_options(&options, spine, width, height, top, right, bottom,
-                   left, font_scale, line_scale, letter_px, word_px, align,
-                   rules, profile);
-    int32_t rc = eb_plain_view_begin(engine, &options);
-    if (rc < 0) {
-        return rc;
-    }
-    if (!eb_plain_view_chapter(engine, spine).ok) {
-        return -1;
-    }
-    return (int32_t)eb_plain_view_page_count(engine, spine);
 }
 
 // ---- 统一视口：章内坐标 ----
@@ -360,89 +326,8 @@ int32_t quire_view_page_raw(EbEngine *engine, uint32_t spine, uint32_t page,
                                   path);
 }
 
-// ---- 旧分页测试的薄投影 ----
-// 引擎 0.14 只有 (spine, y) + 页切点；下面这些名字让还没迁完的测试继续
-// 用「页」说话。`quire_layout` 记住它排的章，正式阅读路径不经过这里。
-
-uint32_t quire_page_count(EbEngine *engine) {
-    return eb_plain_view_page_count(engine, last_spine);
-}
-
-EbPageInfo quire_page_info(EbEngine *engine, uint32_t page) {
-    return eb_plain_view_page_info(engine, last_spine, page);
-}
-
-int32_t quire_page_raw(EbEngine *engine, uint32_t page, float scale,
-                       uint32_t ink, uint32_t paper, bool bold,
-                       const char *path) {
-    return eb_plain_view_page_raw(engine, last_spine, page, scale, ink, paper,
-                                  bold, path);
-}
-
-// 页内点 → 行/字节。页顶是 `info.start`，视口内 y 就是旧 hit 的 y。
-EbLoc quire_hit(EbEngine *engine, uint32_t page, float x, float y) {
-    EbLoc loc = {-1, 0, 0, -1.0f};
-    if (engine == NULL) {
-        return loc;
-    }
-    EbPageInfo info = eb_plain_view_page_info(engine, last_spine, page);
-    if (!info.ok) {
-        return loc;
-    }
-    EbViewPos pos = {last_spine, info.start};
-    EbViewHit hit = eb_plain_view_hit(engine, pos, x, y);
-    if (!hit.ok) {
-        return loc;
-    }
-    loc.page = (int32_t)page;
-    loc.line = hit.line;
-    loc.byte = hit.byte;
-    loc.progress = eb_plain_view_chapter_progress(engine, last_spine, hit.y);
-    return loc;
-}
-
-const char *quire_link_at(EbEngine *engine, uint32_t page, float x, float y) {
-    if (engine == NULL) {
-        return "";
-    }
-    EbPageInfo info = eb_plain_view_page_info(engine, last_spine, page);
-    if (!info.ok) {
-        return "";
-    }
-    EbViewPos pos = {last_spine, info.start};
-    return eb_plain_view_link_at(engine, pos, x, y);
-}
-
-float quire_progress(EbEngine *engine, uint32_t page, uint32_t line,
-                     uint32_t byte) {
-    (void)page;
-    (void)byte;
-    if (engine == NULL) {
-        return -1.0f;
-    }
-    EbViewPos pos = eb_plain_view_line(engine, last_spine, line);
-    if (pos.spine == UINT32_MAX) {
-        return -1.0f;
-    }
-    return eb_plain_view_progress(engine, pos);
-}
-
-const char *quire_locator_at(EbEngine *engine, uint32_t page, float x,
-                             float y) {
-    return quire_view_locator_at(engine, last_spine, page, x, y);
-}
-
-const char *quire_locator_range(EbEngine *engine, uint32_t a_page,
-                                uint32_t a_line, uint32_t a_byte,
-                                uint32_t b_page, uint32_t b_line,
-                                uint32_t b_byte) {
-    (void)a_page;
-    (void)b_page;
-    return quire_view_locator_range(engine, last_spine, a_line, a_byte, b_line,
-                                    b_byte);
-}
-
-EbLoc quire_locate(EbEngine *engine, const char *locator) {
+// 稳定 locator → 页/行/字节；显式用 locator 自己带的章。
+EbLoc quire_view_locate(EbEngine *engine, const char *locator) {
     EbLoc loc = {-1, 0, 0, -1.0f};
     EbLocator parsed;
     if (engine == NULL || !parse_locator(locator, &parsed)) {
@@ -480,7 +365,7 @@ static bool parse_locator(const char *text, EbLocator *out) {
     return true;
 }
 
-// `spine:node:offset`，给旧测试和书签字符串用。正式路径直接拿 locator 结构。
+// `spine:node:offset`，给书签字符串和跨章选区用；正式路径直接拿 locator 结构。
 static const char *format_locator(EbLocator locator) {
     static char ring[8][64];
     static unsigned cursor;
@@ -498,17 +383,6 @@ EbViewSelection *quire_view_select_locator(EbEngine *engine, const char *a,
         return NULL;
     }
     return eb_plain_view_select(engine, left, right);
-}
-
-// 旧测试：页号 + 行/字节，用 `quire_layout` 记住的章。
-EbViewSelection *quire_select(EbEngine *engine, uint32_t a_page,
-                              uint32_t a_line, uint32_t a_byte,
-                              uint32_t b_page, uint32_t b_line,
-                              uint32_t b_byte) {
-    (void)a_page;
-    (void)b_page;
-    return quire_view_selection(engine, last_spine, a_line, a_byte, b_line,
-                                b_byte);
 }
 
 // 量过的高度落盘，下次同样的屏和字直接是实测值。
@@ -628,11 +502,7 @@ const char *quire_view_locator_range(EbEngine *engine, uint32_t spine,
     return out;
 }
 
-const char *quire_line_text(EbEngine *engine, uint32_t line) {
-    return eb_plain_view_line_text(engine, last_spine, line);
-}
-
-// 显式带章的锚点行号；旧测试用 `last_spine`。
+// 显式带章的锚点行号。
 int32_t quire_view_fragment_line(EbEngine *engine, uint32_t spine,
                                  const char *fragment) {
     if (engine == NULL || fragment == NULL) {
@@ -646,26 +516,14 @@ int32_t quire_view_fragment_line(EbEngine *engine, uint32_t spine,
     return hit.ok ? (int32_t)hit.line : -1;
 }
 
-int32_t quire_fragment_line(EbEngine *engine, const char *fragment) {
-    return quire_view_fragment_line(engine, last_spine, fragment);
-}
-
 // 显式带章的书内链接。
 EbLink quire_view_resolve_link(EbEngine *engine, uint32_t spine,
                                const char *href) {
     return eb_plain_view_resolve_link(engine, spine, href);
 }
 
-EbLink quire_resolve_link(EbEngine *engine, const char *href) {
-    return eb_plain_view_resolve_link(engine, last_spine, href);
-}
-
 uint32_t quire_view_image_count(EbEngine *engine, uint32_t spine) {
     return eb_plain_view_image_count(engine, spine);
-}
-
-uint32_t quire_image_count(EbEngine *engine) {
-    return eb_plain_view_image_count(engine, last_spine);
 }
 
 EbImageInfo quire_view_image_info(EbEngine *engine, uint32_t spine,
@@ -673,18 +531,9 @@ EbImageInfo quire_view_image_info(EbEngine *engine, uint32_t spine,
     return eb_plain_view_image_info(engine, spine, index);
 }
 
-EbImageInfo quire_image_info(EbEngine *engine, uint32_t index) {
-    return eb_plain_view_image_info(engine, last_spine, index);
-}
-
 int32_t quire_view_image_full_write(EbEngine *engine, uint32_t spine,
                                     uint32_t image_id, const char *path) {
     return eb_plain_view_image_full_write(engine, spine, image_id, path);
-}
-
-int32_t quire_image_full_write(EbEngine *engine, uint32_t image_id,
-                               const char *path) {
-    return eb_plain_view_image_full_write(engine, last_spine, image_id, path);
 }
 
 // ---- Full-text search ----

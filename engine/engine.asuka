@@ -23,13 +23,6 @@ pub extern type Selection with release quire_selection_free
 
 extern fn quire_engine_free(engine: Engine)
 extern fn quire_selection_free(selection: Selection)
-extern fn quire_layout(
-  engine: Engine?, spine: UInt32,
-  width: Float32, height: Float32,
-  top: Float32, right: Float32, bottom: Float32, left: Float32,
-  fontScale: Float32, lineScale: Float32, letterPx: Float32, wordPx: Float32, align: UInt32,
-  rules: UInt32, profile: UInt32,
-) -> Int32
 extern fn quire_view_begin(
   engine: Engine?, width: Float32, height: Float32,
   top: Float32, right: Float32, bottom: Float32, left: Float32,
@@ -45,8 +38,6 @@ extern fn quire_selection_start_text(selection: Selection?) -> CString
 extern fn quire_selection_end_text(selection: Selection?) -> CString
 /// A string a by-value struct carried, as the string it is.
 extern fn quire_cstr(pointer: Pointer) -> CString
-extern fn quire_last_spine(engine: Engine?) -> Int32
-
 /// The book's bibliography, all at once. Its strings are `const char *`
 /// fields, so they cross as `Pointer` and become strings through `quire_cstr`.
 extern struct RawMetadata {
@@ -80,10 +71,6 @@ extern fn eb_plain_version() -> CString
 extern fn eb_plain_abi_version() -> UInt32
 extern fn eb_plain_trim_memory(engine: Engine?) -> Int32
 extern fn eb_plain_memory_bytes(engine: Engine?) -> UInt64
-extern fn quire_image_count(engine: Engine?) -> UInt32
-extern fn quire_image_info(engine: Engine?, index: UInt32) -> RawImageInfo
-extern fn quire_image_full_write(engine: Engine?, imageId: UInt32, path: CString) -> Int32
-
 /// A page's box, where its top sits in the chapter's content flow, and its
 /// chapter progress.
 extern struct PageInfo {
@@ -150,13 +137,7 @@ extern fn eb_plain_register_font(engine: Engine?, data: bytes) -> Int32
 /// 正文的基准字号（px），见 c/engine.c：设置里的字号除以它才是倍率。
 extern fn quire_base_font_size(engine: Engine?) -> Float32
 
-extern fn quire_page_count(engine: Engine?) -> UInt32
-/// The chapter that was laid out last (-1 when none): what `images`,
-/// `linkAt` and `locate` answer for.
-extern fn quire_page_info(engine: Engine?, page: UInt32) -> PageInfo
-extern fn quire_page_raw(
-  engine: Engine?, page: UInt32, scale: Float32, ink: UInt32, paper: UInt32, bold: bool, path: CString,
-) -> Int32
+extern fn quire_view_locate(engine: Engine?, locator: CString) -> Loc
 
 /// Where a point in the unified view falls in the text: the chapter, the line,
 /// the byte, and the line's box top in the chapter's own coordinates.
@@ -240,26 +221,6 @@ extern fn quire_view_selection(
 /// 本次会话量过的章高：下次在同样的屏、同样的字下打开，滚动条直接是这个精度。
 extern fn eb_plain_view_index_write(engine: Engine?, path: CString) -> Int32
 extern fn eb_plain_view_index_read(engine: Engine?, path: CString) -> Int32
-/// 稳定位置：`spine:node:offset`，换字号、换页高都还指向同一段原文。
-extern fn quire_locator_at(engine: Engine?, page: UInt32, x: Float32, y: Float32) -> CString
-extern fn quire_locator_range(
-  engine: Engine?, aPage: UInt32, aLine: UInt32, aByte: UInt32,
-  bPage: UInt32, bLine: UInt32, bByte: UInt32,
-) -> CString
-extern fn quire_locate(engine: Engine?, locator: CString) -> Loc
-/// 页内点 → 链接地址（"" 没有）。
-extern fn quire_link_at(engine: Engine?, page: UInt32, x: Float32, y: Float32) -> CString
-/// 当前章 `#fragment` 的行号；-1 本章没有这个锚点。
-extern fn quire_fragment_line(engine: Engine?, fragment: CString) -> Int32
-
-extern fn quire_hit(engine: Engine?, page: UInt32, x: Float32, y: Float32) -> Loc
-extern fn quire_progress(engine: Engine?, page: UInt32, line: UInt32, byte: UInt32) -> Float32
-/// A selection snapshot; the caller owns it (it is freed with the value), and
-/// snapshots never overwrite each other.
-extern fn quire_select(
-  engine: Engine?, aPage: UInt32, aLine: UInt32, aByte: UInt32,
-  bPage: UInt32, bLine: UInt32, bByte: UInt32,
-) -> Selection?
 extern fn eb_plain_toc_count(engine: Engine?) -> UInt32
 extern fn eb_plain_toc_title(engine: Engine?, index: UInt32) -> CString
 extern fn eb_plain_toc_spine(engine: Engine?, index: UInt32) -> Int32
@@ -393,31 +354,6 @@ pub struct Margins {
 ///
 /// Lays a chapter (`spine`, 0-based) out for a view of this size. Returns
 /// its page count, -1 when it failed.
-pub fn layout(id: Engine?, spine: int, width: float, height: float, margins: Margins, fontScale: float, lineScale: float, letter: float = 0, word: float = 0, align: int = 0, rules: int = 0, profile: int = 0) -> int {
-  if !isOpen(id) { return -1 }
-  let rc = quire_layout(
-    id, u32(clamping: spine), width, height,
-    margins.top, margins.right, margins.bottom, margins.left,
-    fontScale, lineScale, letter, word, u32(clamping: align),
-    u32(clamping: rules), u32(clamping: profile),
-  )
-  if rc < 0 { return -1 }
-  return int(quire_page_count(id))
-}
-
-/// One page's box and chapter progress.
-pub fn pageInfo(id: Engine?, page: int) -> PageInfo = quire_page_info(id, u32(clamping: page))
-
-/// Rasterizes a page into `path`, at `scale` device pixels per point.
-pub fn renderPage(id: Engine?, page: int, scale: float, ink: u32, paper: u32, bold: bool, path: string) -> bool {
-  return quire_page_raw(id, u32(clamping: page), scale, ink, paper, bold, path) == 0
-}
-
-/// Opens (or resets) the unified view at this viewport and type. Top and
-/// bottom margins are the host's own room — a page's padding or the scroll
-/// column's ends — so they're zero here; left and right are the text's column.
-/// Returns the chapter count, -1/-2 an error. Call it after the font is
-/// registered: a new font drops the session.
 pub fn beginView(id: Engine?, width: float, height: float, margins: Margins, fontScale: float, lineScale: float, letter: float = 0, word: float = 0, align: int = 0, rules: int = 0, profile: int = 0) -> int {
   if !isOpen(id) { return -1 }
   // The full frame and its four margins: the engine subtracts the top and
@@ -511,6 +447,13 @@ pub fn viewHit(id: Engine?, spine: int, y: float, x: float) -> ViewLoc {
 pub fn viewLocator(id: Engine?, spine: int, line: int, byte: int) -> string {
   if !isOpen(id) || spine < 0 || line < 0 { return "" }
   return quire_view_locator(id, u32(clamping: spine), u32(clamping: line), u32(clamping: byte))
+}
+
+/// 稳定 locator → 页/行/字节，显式用 locator 自己带的章。
+pub fn viewLocate(id: Engine?, locator: string) -> Place {
+  if !isOpen(id) || locator.isEmpty() { return Place(page: -1, line: 0, byte: 0) }
+  let where = quire_view_locate(id, locator)
+  return Place(page: int(where.page), line: int(where.line), byte: int(where.byte))
 }
 
 /// 页内点 → 稳定 locator；"" 表示没有命中。
@@ -644,8 +587,6 @@ pub fn setLimits(id: Engine?, maxPagePixels: int, imageCacheBytes: int) -> bool 
 }
 
 /// Where this point in the page falls in the text.
-pub fn hit(id: Engine?, page: int, x: float, y: float) -> Loc = quire_hit(id, u32(clamping: page), x, y)
-
 /// A stable place in the text, laid out at the type size in hand.
 pub struct Place {
   /// -1: the place isn't in the chapter the engine has now.
@@ -658,31 +599,11 @@ pub struct Place {
 /// line and the type size all change with the reader's settings; the paragraph
 /// and the byte in it don't, so a bookmark kept as one of these still means the
 /// same words after a resize. "" when nothing is there.
-pub fn locatorAt(id: Engine?, page: int, x: float, y: float) -> string {
-  if !isOpen(id) { return "" }
-  return quire_locator_at(id, u32(clamping: page), x, y)
-}
-
 /// Two ends of a selection as one stable range: `a|b`, with the ends in the
 /// text's own order. Both are lines of the chapter the engine laid out last —
 /// a page's lines, as `hit` gives them. "" when they have no place to anchor to.
-pub fn locatorRange(id: Engine?, aLine: int, aByte: int, bLine: int, bByte: int) -> string {
-  if !isOpen(id) { return "" }
-  return quire_locator_range(
-    id,
-    0, u32(clamping: aLine), u32(clamping: aByte),
-    0, u32(clamping: bLine), u32(clamping: bByte),
-  )
-}
-
 /// A stable place as the page, line and byte it falls on in the chapter the
 /// engine laid out last. `page` is -1 when it isn't that chapter.
-pub fn locate(id: Engine?, locator: string) -> Place {
-  if !isOpen(id) || locator.isEmpty() { return Place(page: -1, line: 0, byte: 0) }
-  let where = quire_locate(id, locator)
-  return Place(page: int(where.page), line: int(where.line), byte: int(where.byte))
-}
-
 /// One rectangle of a selection, in the coordinates of the call that made it.
 pub struct Rect {
   spine: int
@@ -695,38 +616,6 @@ pub struct Rect {
 /// Selects from `a` to `b` (a `hit`'s page, line and byte), in either order.
 /// Returns the selection, or none when there is nothing to select. The
 /// snapshot belongs to the caller and never overwrites another.
-pub fn select(id: Engine?, a: Loc, b: Loc) -> Selection? {
-  if !isOpen(id) { return none }
-  return quire_select(
-    id,
-    u32(clamping: a.page), a.line, a.byte,
-    u32(clamping: b.page), b.line, b.byte,
-  )
-}
-
-/// Selects by line and byte, for places a caller kept rather than hit.
-pub fn selectLines(id: Engine?, aLine: int, aByte: int, bLine: int, bByte: int) -> Selection? {
-  if !isOpen(id) { return none }
-  return quire_select(
-    id, 0, u32(clamping: aLine), u32(clamping: aByte),
-    0, u32(clamping: bLine), u32(clamping: bByte),
-  )
-}
-
-/// One line of the last laid-out chapter, by its line number (the line a
-/// `hit` gives): "" when there's no such line. It asks for the line as a
-/// selection, so the text is exactly the source the line was set from.
-pub fn lineText(id: Engine?, line: int) -> string {
-  if !isOpen(id) || line < 0 { return "" }
-  if let sel = quire_select(
-    id, 0, u32(clamping: line), 0,
-    0, u32(clamping: line), 0xffffffff,
-  ) {
-    return quire_selection_text(sel)
-  }
-  return ""
-}
-
 /// A selection's rectangles, in page points.
 pub fn selectionRects(selection: Selection?) -> [Rect] {
   var out: [Rect] = []
@@ -746,12 +635,6 @@ pub fn selectionEnd(selection: Selection?) -> Locator = quire_selection_end(sele
 pub fn selectionStartLocator(selection: Selection?) -> string = quire_selection_start_text(selection)
 pub fn selectionEndLocator(selection: Selection?) -> string = quire_selection_end_text(selection)
 
-/// The link at a point on the last laid-out page: "" when there's none.
-pub fn linkAt(id: Engine?, page: int, x: float, y: float) -> string {
-  if !isOpen(id) { return "" }
-  return quire_link_at(id, u32(clamping: page), x, y)
-}
-
 /// Where one of the book's links goes, and the anchor it names inside the
 /// chapter ("" for its start).
 pub struct Link {
@@ -760,33 +643,6 @@ pub struct Link {
   /// The chapter, -1 for a URL outside the book.
   spine: int
   fragment: string
-}
-
-extern fn quire_resolve_link(engine: Engine?, href: CString) -> RawLink
-
-pub fn resolveLink(id: Engine?, href: string) -> Link {
-  let missing = Link(ok: false, external: false, spine: -1, fragment: "")
-  if !isOpen(id) || href.isEmpty() { return missing }
-  let link = quire_resolve_link(id, href)
-  if link.ok == 0 { return missing }
-  return Link(
-    ok: true,
-    external: link.external != 0,
-    spine: int(link.spine),
-    fragment: quire_cstr(link.fragment),
-  )
-}
-
-/// A fragment's line in the chapter last laid out; -1 when it isn't there.
-pub fn fragmentLine(id: Engine?, fragment: string) -> int {
-  if !isOpen(id) || fragment.isEmpty() { return -1 }
-  return int(quire_fragment_line(id, fragment))
-}
-
-/// A line of the last laid-out chapter as 0…1 of it: where a page falls.
-pub fn progress(id: Engine?, line: int) -> float {
-  if !isOpen(id) || line < 0 { return 0 }
-  return quire_progress(id, 0, u32(clamping: line), 0)
 }
 
 /// ---- 全文搜索 ----
@@ -987,26 +843,6 @@ pub fn viewWriteImage(id: Engine?, spine: int, imageId: int, path: string) -> bo
   return quire_view_image_full_write(id, u32(clamping: spine), u32(clamping: imageId), path) == 0
 }
 
-pub fn images(id: Engine?) -> [ImageInfo] {
-  var out: [ImageInfo] = []
-  for i in 0..<int(quire_image_count(id)) {
-    let image = quire_image_info(id, u32(clamping: i))
-    if image.ok == 0 { continue }
-    out.push(ImageInfo(
-      id: int(image.id), width: int(image.width), height: int(image.height),
-      mime: quire_cstr(image.mime), src: quire_cstr(image.src), alt: quire_cstr(image.alt),
-    ))
-  }
-  return out
-}
-
-/// Writes one image of the current chapter at its original resolution, as an
-/// `EQP1` file (what BookPage already shows). False when there's no such image.
-pub fn writeImage(id: Engine?, imageId: int, path: string) -> bool {
-  if !isOpen(id) || imageId < 0 { return false }
-  return quire_image_full_write(id, u32(clamping: imageId), path) == 0
-}
-
 /// ---- 内存 ----
 
 /// Drops what can be built again (cross-chapter IR, line cache, decoded
@@ -1025,9 +861,6 @@ pub fn writeCover(id: Engine?, path: string) -> bool {
   if !isOpen(id) { return false }
   return eb_plain_cover_write(id, path) == 0
 }
-
-/// The chapter laid out last by the legacy test helpers; -1 when none.
-pub fn lastChapter(id: Engine?) -> int = int(quire_last_spine(id))
 
 /// How many chapters (spine items) it has.
 pub fn chapterCount(id: Engine?) -> int = int(eb_plain_spine_count(id))

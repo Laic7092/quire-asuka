@@ -28,31 +28,33 @@ fn sliceBytes(text: string, start: int, end: int) -> string = text.byteSlice(sta
 test "a place kept as a locator is the same words at another type size" {
   let id = locatorSample()
   expect(engine.isOpen(id))
-  let pages = engine.layout(id, 0, 390, 844, locatorMargins, 1.0, 1.6)
+  let _count = engine.beginView(id, 390, 844, locatorMargins, 1.0, 1.6)
+  let pages = engine.viewPageCount(id, 0)
   expect(pages > 0)
 
   // 第一页上的一个点：那里的字，和它的稳定位置。
-  let at = engine.hit(id, 0, 60, 200)
-  expect(at.page >= 0)
-  let lineBefore = engine.lineText(id, int(at.line))
+  let at = engine.viewHit(id, 0, 200, 60)
+  expect(at.spine == 0 && at.line >= 0)
+  let lineBefore = engine.viewLineText(id, 0, int(at.line))
   let wordBefore = lib.wordAt(lineBefore, int(at.byte))
   expect(wordBefore.end > wordBefore.start)
   let word = sliceBytes(lineBefore, wordBefore.start, wordBefore.end)
-  let locator = engine.locatorAt(id, 0, 60, 200)
+  let locator = engine.viewLocatorAt(id, 0, 0, 60, 200)
   expect(!locator.isEmpty())
 
   // 大一号的字：行、页、页码全都变了，位置没变。
-  let bigger = engine.layout(id, 0, 390, 844, locatorMargins, 1.4, 1.6)
+  let _biggerCount = engine.beginView(id, 390, 844, locatorMargins, 1.4, 1.6)
+  let bigger = engine.viewPageCount(id, 0)
   expect(bigger > 0)
-  let where = engine.locate(id, locator)
+  let where = engine.viewLocate(id, locator)
   expect(where.page >= 0)
-  let lineAfter = engine.lineText(id, where.line)
+  let lineAfter = engine.viewLineText(id, 0, where.line)
   let wordAfter = lib.wordAt(lineAfter, where.byte)
   expect(sliceBytes(lineAfter, wordAfter.start, wordAfter.end) == word)
 
   // 位置自己带着章；先排别章再回来，仍然落在同一行/字节。
-  let _other = engine.layout(id, 1, 390, 844, locatorMargins, 1.4, 1.6)
-  let again = engine.locate(id, locator)
+  let _other = engine.viewChapter(id, 1)
+  let again = engine.viewLocate(id, locator)
   expect(again.page >= 0)
   expect(again.line == where.line)
   expect(again.byte == where.byte)
@@ -61,29 +63,29 @@ test "a place kept as a locator is the same words at another type size" {
 test "a selection kept as a locator range is the same text at another type size" {
   let id = locatorSample()
   expect(engine.isOpen(id))
-  let _pages = engine.layout(id, 0, 390, 844, locatorMargins, 1.0, 1.6)
+  let _count = engine.beginView(id, 390, 844, locatorMargins, 1.0, 1.6)
 
   // 一段选区：从一行的中间到几行之后。
-  let from = engine.hit(id, 0, 70, 210)
-  let to = engine.hit(id, 0, 320, 330)
-  expect(from.page >= 0 && to.page >= 0)
-  let made = engine.select(id, from, to)
+  let from = engine.viewHit(id, 0, 210, 70)
+  let to = engine.viewHit(id, 0, 330, 320)
+  expect(from.spine == 0 && to.spine == 0)
+  let made = engine.viewSelect(id, 0, from.line, from.byte, to.line, to.byte)
   expect(made != none)
   let quote = engine.selectionText(made)
   expect(!quote.isEmpty())
-  let range = engine.locatorRange(id, aLine: int(from.line), aByte: int(from.byte), bLine: int(to.line), bByte: int(to.byte))
+  let range = engine.viewLocatorRange(id, 0, aLine: int(from.line), aByte: int(from.byte), bLine: int(to.line), bByte: int(to.byte))
   let parts = range.split("|")
   expect(parts.count() == 2)
   // 空区间也能取到位置：一个书签就是一个端点。
-  let point = engine.locatorRange(id, aLine: int(from.line), aByte: int(from.byte), bLine: int(from.line), bByte: int(from.byte))
+  let point = engine.viewLocatorRange(id, 0, aLine: int(from.line), aByte: int(from.byte), bLine: int(from.line), bByte: int(from.byte))
   expect(point.split("|").first() == parts[0])
 
   // 换排版：两端的行号都对不上了，地址还指着这两端。
-  let _wider = engine.layout(id, 0, 390, 844, locatorMargins, 1.4, 2.0)
-  let start = engine.locate(id, parts[0])
-  let end = engine.locate(id, parts[1])
+  let _widerCount = engine.beginView(id, 390, 844, locatorMargins, 1.4, 2.0)
+  let start = engine.viewLocate(id, parts[0])
+  let end = engine.viewLocate(id, parts[1])
   expect(start.page >= 0 && end.page >= 0)
-  let again = engine.selectLines(id, start.line, start.byte, end.line, end.byte)
+  let again = engine.viewSelect(id, 0, start.line, start.byte, end.line, end.byte)
   expect(again != none)
   // 选区文本按排版断行：比的是字，不是断在哪儿。
   expect(lib.squash(engine.selectionText(again)) == lib.squash(quote))
@@ -92,10 +94,10 @@ test "a selection kept as a locator range is the same text at another type size"
 test "a place names the paragraph and a byte in it" {
   let id = locatorSample()
   expect(engine.isOpen(id))
-  let _pages = engine.layout(id, 0, 390, 844, locatorMargins, 1.0, 1.6)
+  let _count = engine.beginView(id, 390, 844, locatorMargins, 1.0, 1.6)
   // 同一行上的两个点：段相同，段内字节不同 —— 位置细到字，不是细到段。
-  let a = engine.locatorAt(id, 0, 40, 150)
-  let b = engine.locatorAt(id, 0, 200, 150)
+  let a = engine.viewLocatorAt(id, 0, 0, 40, 150)
+  let b = engine.viewLocatorAt(id, 0, 0, 200, 150)
   expect(!a.isEmpty() && !b.isEmpty())
   expect(a != b)
   let pa = a.split(":")
@@ -106,7 +108,7 @@ test "a place names the paragraph and a byte in it" {
   expect(pa[2] != pb[2])
 
   // 地址 → 页/行/字节 → 同一个点 → 同一个地址：这一条路得能来回走。
-  let back = engine.locate(id, a)
+  let back = engine.viewLocate(id, a)
   expect(back.page >= 0)
-  expect(engine.locatorAt(id, back.page, 40, 150) == a)
+  expect(engine.viewLocatorAt(id, 0, back.page, 40, 150) == a)
 }
