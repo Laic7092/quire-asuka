@@ -14,7 +14,7 @@ permissions:
 
 env:
   # The engine release to build against: github.com/Laic7092/ebook-engine.
-  ENGINE_VERSION: v0.14.0
+  ENGINE_VERSION: v0.14.1
   # The language the app is written against (0.3: `platform/*`, `@target`,
   # `clock.now()`). Pinned so a new release can't turn the build red on its
   # own; raising it is its own change.

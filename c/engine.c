@@ -1,6 +1,6 @@
 // The book engine's C ABI, shaped for Asuka.
 //
-// ebook-engine 0.14.0's scalar surface takes an opaque `EbEngine *` and, for
+// ebook-engine 0.14.1's scalar surface takes an opaque `EbEngine *` and, for
 // layout, a `const EbLayoutOptions *`; a selection is an `EbViewSelection *` whose
 // rectangles and text only the library can read. Asuka's `extern` passes
 // structs by value and can't read memory behind a `Pointer`, so this file is
@@ -19,7 +19,7 @@
 //   * both release functions have the signature Asuka's `extern type` wants
 //     (one pointer, no result).
 //
-// `ebook_abi.h` beside this file is the 0.14.0 header (ABI 8): the library for
+// `ebook_abi.h` beside this file is the 0.14.1 header (ABI 8): the library for
 // the host is in `lib/<target>/`, and both are the same release. From 0.13.0 a
 // chapter has one layout — a chapter-local content flow plus page breakpoints
 // — so the old `flow_*` names are `view_*` here, and `EbPageInfo` carries the
@@ -508,12 +508,7 @@ int32_t quire_view_fragment_line(EbEngine *engine, uint32_t spine,
     if (engine == NULL || fragment == NULL) {
         return -1;
     }
-    EbViewPos pos = eb_plain_view_anchor(engine, spine, fragment);
-    if (pos.spine == UINT32_MAX) {
-        return -1;
-    }
-    EbViewHit hit = eb_plain_view_hit(engine, pos, 0.0f, 1.0f);
-    return hit.ok ? (int32_t)hit.line : -1;
+    return eb_plain_view_fragment_line(engine, spine, fragment);
 }
 
 // 显式带章的书内链接。

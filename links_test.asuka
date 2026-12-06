@@ -80,6 +80,9 @@ fn makeEpub(dir: string) throws -> string {
     <p><img style="height: 96%; width: auto" src="pic.png" alt="插图"/></p>
 """ + filler + """
     <p class="note"><a id="n1"></a>注一：脚注在章末。</p>
+    <p>脚注引用在这段的末尾。<a id="n2"></a></p>
+    <p>注二：锚点后面这一段才是脚注正文。</p>
+    <p>回跳标记在这一行<a id="n3">[3]</a>的中间。</p>
   </body>
 </html>
 """)
@@ -153,6 +156,51 @@ test "a footnote's anchor is a y, and that y is on the page that holds it" {
       expect(onPage)
     }
   }
+
+  try? await spawn { try fs.removeAll(dir) }
+  try? await spawn { try fs.remove(file) }
+}
+
+test "an empty anchor at a paragraph's end points at the note below it" {
+  let dir = fs.join([fs.tempDir(), "quire-anchor-end-epub"])
+  try? await spawn { try fs.removeAll(dir) }
+  let file = try await spawn { try makeEpub(dir) }
+  let id = engine.open(file)
+  expect(engine.isOpen(id))
+  expect(engine.registerFontBytes(id, data: bundledSerif))
+  let margins = engine.Margins(top: 0, right: 20, bottom: 0, left: 20)
+  expect(engine.beginView(id, 390, 844, margins, 1, 1.6) == 3)
+  let _height = engine.viewChapter(id, 1)
+
+  // The marker is at the end of one paragraph; the note is the next one.
+  // Landing on the marker's own line would put the reader one line (and, at a
+  // page boundary, one page) early.
+  let line = engine.viewFragmentLine(id, 1, "n2")
+  expect(line >= 0)
+  let text = engine.viewLineText(id, 1, line)
+  expect(text.contains("注二"), text)
+
+  try? await spawn { try fs.removeAll(dir) }
+  try? await spawn { try fs.remove(file) }
+}
+
+test "an anchor on a marker in a line names that line" {
+  let dir = fs.join([fs.tempDir(), "quire-anchor-inline-epub"])
+  try? await spawn { try fs.removeAll(dir) }
+  let file = try await spawn { try makeEpub(dir) }
+  let id = engine.open(file)
+  expect(engine.isOpen(id))
+  expect(engine.registerFontBytes(id, data: bundledSerif))
+  let margins = engine.Margins(top: 0, right: 20, bottom: 0, left: 20)
+  expect(engine.beginView(id, 390, 844, margins, 1, 1.6) == 3)
+  let _height = engine.viewChapter(id, 1)
+
+  // The reverse link of a footnote (`<a id="n3">[3]</a>`) is inside the line,
+  // not at its start. Dropping it would leave the reader nowhere to go back to.
+  let line = engine.viewFragmentLine(id, 1, "n3")
+  expect(line >= 0)
+  let text = engine.viewLineText(id, 1, line)
+  expect(text.contains("回跳标记"), text)
 
   try? await spawn { try fs.removeAll(dir) }
   try? await spawn { try fs.remove(file) }
