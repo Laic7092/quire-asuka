@@ -1,6 +1,7 @@
-// The book engine, called through its C ABI (ebook-engine 0.7.1's
+// The book engine, called through its C ABI (ebook-engine 0.13.0's
 // `crates/ebook-abi`): it parses EPUB and plain text, lays a chapter out into
-// pages, rasterizes a page to a file this app shows, and searches a book's
+// one content flow with page breakpoints, rasterizes a page (or a whole
+// viewport of that flow) to a file this app shows, and searches a book's
 // text.
 //
 // A book is an opaque handle (`Engine`), owned by Asuka: it can live in state,
@@ -23,7 +24,7 @@ pub extern type Selection with release quire_selection_free
 extern fn quire_engine_free(engine: Engine)
 extern fn quire_selection_free(selection: Selection)
 extern fn quire_layout(
-  engine: Engine?, spine: UInt32, scroll: UInt32,
+  engine: Engine?, spine: UInt32,
   width: Float32, height: Float32,
   top: Float32, right: Float32, bottom: Float32, left: Float32,
   fontScale: Float32, lineScale: Float32, letterPx: Float32, wordPx: Float32, align: UInt32,
@@ -80,9 +81,13 @@ extern fn eb_plain_image_count(engine: Engine?) -> UInt32
 extern fn eb_plain_image_info(engine: Engine?, index: UInt32) -> RawImageInfo
 extern fn eb_plain_image_full_write(engine: Engine?, imageId: UInt32, path: CString) -> Int32
 
-/// A page's box and chapter progress.
+/// A page's box, where its top sits in the chapter's content flow, and its
+/// chapter progress.
 extern struct PageInfo {
   ok: Int32
+  /// The page top, in the chapter's flow coordinates (the unified viewport's
+  /// `y`); pages are a view snapping to it.
+  start: Float32
   width: Float32
   height: Float32
   /// 0..1, of this chapter; -1 unknown.
@@ -181,7 +186,7 @@ extern struct ScrollLoc {
 
 /// ---- Continuous scrolling, across chapters ----
 ///
-/// The engine's flow session is chapter-local: a place is a chapter and a
+/// The engine's view session is chapter-local: a place is a chapter and a
 /// distance into it. The Scroll is one column, so `c/engine.c` keeps the chapter
 /// tops — a prefix sum of the heights the engine reports, estimates until a
 /// chapter has been laid out — and answers these in book coordinates.
@@ -210,8 +215,8 @@ extern fn quire_flow_line_y(engine: Engine?, spine: UInt32, line: UInt32) -> Flo
 extern fn quire_flow_anchor_y(engine: Engine?, spine: UInt32, fragment: CString) -> Float32
 extern fn quire_flow_progress(engine: Engine?, y: Float32) -> Float32
 /// 本次会话量过的章高：下次在同样的屏、同样的字下打开，滚动条直接是这个精度。
-extern fn eb_plain_flow_index_write(engine: Engine?, path: CString) -> Int32
-extern fn eb_plain_flow_index_read(engine: Engine?, path: CString) -> Int32
+extern fn eb_plain_view_index_write(engine: Engine?, path: CString) -> Int32
+extern fn eb_plain_view_index_read(engine: Engine?, path: CString) -> Int32
 /// 稳定位置：`spine:node:offset`，换字号、换页高都还指向同一段原文。
 extern fn eb_plain_locator_at(engine: Engine?, page: UInt32, x: Float32, y: Float32) -> CString
 extern fn eb_plain_locator_range(
@@ -368,7 +373,7 @@ pub struct Margins {
 pub fn layout(id: Engine?, spine: int, width: float, height: float, margins: Margins, fontScale: float, lineScale: float, letter: float = 0, word: float = 0, align: int = 0, rules: int = 0, profile: int = 0) -> int {
   if !isOpen(id) { return -1 }
   let rc = quire_layout(
-    id, u32(clamping: spine), 0, width, height,
+    id, u32(clamping: spine), width, height,
     margins.top, margins.right, margins.bottom, margins.left,
     fontScale, lineScale, letter, word, u32(clamping: align),
     u32(clamping: rules), u32(clamping: profile),
@@ -441,14 +446,14 @@ pub fn flowHeight(id: Engine?) -> float = quire_flow_total(id)
 /// book, screen, type or font is not applied.
 pub fn writeScrollIndex(id: Engine?, path: string) -> bool {
   if !isOpen(id) { return false }
-  return eb_plain_flow_index_write(id, path) >= 0
+  return eb_plain_view_index_write(id, path) >= 0
 }
 
 /// Reads them back. False when the file is for another screen, type, font or
 /// book: the column then works from its own estimates.
 pub fn readScrollIndex(id: Engine?, path: string) -> bool {
   if !isOpen(id) { return false }
-  return eb_plain_flow_index_read(id, path) == 1
+  return eb_plain_view_index_read(id, path) == 1
 }
 
 /// The chapter a flow y falls in; -1 past the end or with no session.
@@ -779,10 +784,10 @@ pub fn title(id: Engine?) -> string = eb_plain_title(id)
 
 /// The C ABI this binding is written against: `EB_ABI_VERSION` in the
 /// header. A library built for another one is a build mistake, not a book's.
-pub let expectedAbi = 5
+pub let expectedAbi = 6
 
 /// What the linked library reports: the ABI it was compiled for, and the
-/// library's own version string ("ebook-abi 0.7.1").
+/// library's own version string ("ebook-abi 0.13.0").
 pub fn abiVersion() -> int = int(eb_plain_abi_version())
 pub fn version() -> string = eb_plain_version()
 

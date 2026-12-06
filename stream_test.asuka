@@ -35,6 +35,23 @@ test "a fed book has the chapters it was given, in order" {
   expect(engine.progress(id, 0) >= 0)
 }
 
+// 0.13.0 起一章只有一份排版：页是这份流上的切点，`start` 就是页顶在流里的位置。
+test "a page knows where it starts in the chapter's flow" {
+  let id = streamBook("长章")
+  var lines: [string] = []
+  for i in 0..<80 {
+    lines.push("第 {i} 段：这一章要够长，才能有第二页。")
+  }
+  let _a = engine.appendChapter(id, title: "长章", text: paragraphsOf(lines))
+  let pages = engine.layout(id, 0, 390, 360, streamMargins, 1.0, 1.6)
+  expect(pages > 1)
+  let first = engine.pageInfo(id, 0)
+  let second = engine.pageInfo(id, 1)
+  expect(first.ok == 1 && second.ok == 1)
+  expect(first.start == 0)
+  expect(second.start > first.start)
+}
+
 test "replacing a chapter keeps its place and changes its version" {
   let id = streamBook("在线书")
   let _a = engine.appendChapter(id, title: "第一章", text: "占位。")

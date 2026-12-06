@@ -95,10 +95,16 @@ BookPage（原生位图视图）
 
 - 阅读页是应用的根层覆盖视图，不是系统 sheet；纸张覆盖状态栏区域。
 
-引擎按 ebook-engine **0.8.0** 的 C ABI 构建（`[c.prebuilt]` 的库里要有
+引擎按 ebook-engine **0.13.0** 的 C ABI（ABI 6）构建（`[c.prebuilt]` 的库里要有
 `eb_plain_metadata` / `eb_plain_selection_*` / `eb_plain_locator_*` /
-`eb_plain_new_book` / `eb_plain_scroll_index_*`，以及 postcard 面的
-`eb_request`）。0.4.0 把句柄改成了不透明
+`eb_plain_new_book` / `eb_plain_view_*` / `eb_plain_view_index_*`，以及 postcard
+面的 `eb_request`）。0.13.0 是破坏性版本：一章只有一份排版——章内连续流加页
+切点——分页只是把视口吸附到页切点，滚动是自由视口。C ABI 里的 `flow_*` 因此
+全部改名成 `view_*`（结构体 `EbFlow*` → `EbView*`，`EB_FLOW_*` → `EB_VIEW_*`），
+`EbPageInfo` 多了 `start`（页顶在这份流里的位置），`EB_ABI_VERSION` 是 6；本应用
+的 `Engine`/`PageInfo` 绑定与 `expectedAbi` 都跟着改了。
+
+再往前：0.4.0 把句柄改成了不透明
 指针（Asuka 里是 `extern type Engine`，最后一个引用走时自动关闭），排版参数
 改成带版本的结构体，选区变成调用方拥有的快照；`c/engine.c` 是把这些形状
 交给 Asuka 的一层薄垫片。0.5.0 加了全文搜索（`Request::Search` →
@@ -127,8 +133,8 @@ postcard 请求，并把答案拆成 Asuka 能一个字段一个字段读的句�
   三份内存，读的时候只留窗口里的几十章。切章规则和引擎的 TXT 逐条对齐（标题
   行、以及「128 KB 就在行边界上断开」），所以章号不变，老书签不会挪位；
   GBK/Big5 的文件仍旧整本交给引擎——按章读只做 UTF-8。
-- **全书高度索引**：`scroll_begin` 不再排整本书，每章先用字节数估高、读到
-  才实测（Fenwick 前缀和 O(log n)），`eb_plain_scroll_index_write/_read` 把
+- **全书高度索引**：`view_begin` 不再排整本书，每章先用字节数估高、读到
+  才实测（Fenwick 前缀和 O(log n)），`eb_plain_view_index_write/_read` 把
   实测值落盘，同一屏同一字号下再打开直接是上次的精度。代价是总高先是个
   估计值，阅读页因此把「位置」记成章 + 章内比例（再加一个锚点，见
   `goToChapter` / `settleAnchor`），而不是全书的百分比。
@@ -139,7 +145,7 @@ postcard 请求，并把答案拆成 Asuka 能一个字段一个字段读的句�
 - 滚动模式由引擎维护整本书的连续排版会话（章节起点、高度、跨章拼接），阅读器只按全书流坐标请求可见的位图条带，且只画条带内的内容。Asuka 的 `spawn` 不能带走一个 extern 句柄，所以条带经 `c/engine.c` 的 lease 交给别的线程画（`renderBand`）：引擎内部是一把锁，同一时间只画一块，画一块带子（含首次解码一张图）的几十毫秒因此不在主线程上。
 - 滚动时的主线程只做算术：`on scroll` 每帧写 `scrollAt`，每跨过 512 点换一次窗口，**不问引擎任何问题**。章号、章内比例、全书百分比、总高都由 `quire_flow_place_lease` 在后台一次问完——它们和画带子共用那把锁，在滚动事件里问就是在等一次图片解码，这是滚动卡顿的来源。
 - 带子分两版画：`renderBand` 先带 `skipImages` 画一版只有字的（几毫秒），立刻上屏；图再画完整版，用另一个文件名换在同一块位置（视图按带子命名，只换图，不重建）。所以白块这个中间态不存在了——滑得快时看到的是「字先到、图随后」。纯文字的带子画第二版不亏什么（没有图可解），完整版落盘后文字版被删掉，一块带子只留一张图。
-- 每开始画一块先 `engine.cancelBand`（`eb_plain_scroll_cancel`，不取引擎锁）：正在画的那一块在解下一张图之前退出，不落盘。滑动时新的一块不必排在旧的那块的一整幅图后面。`spawn` 被取消也会跑到底，所以 lease 在画完/退出时归还。
+- 每开始画一块先 `engine.cancelBand`（`eb_plain_view_cancel`，不取引擎锁）：正在画的那一块在解下一张图之前退出，不落盘。滑动时新的一块不必排在旧的那块的一整幅图后面。`spawn` 被取消也会跑到底，所以 lease 在画完/退出时归还。
 - 每跨过 512 点就把整个窗口画一遍（眼前先画、离得近的先画），不等手停下来：一窗的文字版总共几十毫秒，没有理由让读者先看纸。
 - 章号、章内比例、全书百分比、总高由 `quire_flow_place_lease` 在后台一次问完——它们和画带子共用那把锁，所以不在滚动事件里问。
 - 引擎的图片缓存默认 24 MiB，一屏几张大图会互相挤出去；打开书时按 64 MiB 设（`setLimits`）。

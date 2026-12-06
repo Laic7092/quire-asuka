@@ -1,6 +1,6 @@
 // The book engine's C ABI, shaped for Asuka.
 //
-// ebook-engine 0.7.1's scalar surface takes an opaque `EbEngine *` and, for
+// ebook-engine 0.13.0's scalar surface takes an opaque `EbEngine *` and, for
 // layout, a `const EbLayoutOptions *`; a selection is an `EbSelection *` whose
 // rectangles and text only the library can read. Asuka's `extern` passes
 // structs by value and can't read memory behind a `Pointer`, so this file is
@@ -19,11 +19,12 @@
 //   * both release functions have the signature Asuka's `extern type` wants
 //     (one pointer, no result).
 //
-// `ebook_abi.h` beside this file is the 0.7.1 header (ABI 4): the library for
-// the host is in `lib/<target>/`, and both are the same release. An ABI 3
-// library is still served through the legacy layout struct below: its Chinese
-// typography has no text-policy fields, so the reader's choices are ignored
-// and the app's startup check says the ABI doesn't match.
+// `ebook_abi.h` beside this file is the 0.13.0 header (ABI 6): the library for
+// the host is in `lib/<target>/`, and both are the same release. From 0.13.0 a
+// chapter has one layout — a chapter-local content flow plus page breakpoints
+// — so the old `flow_*` names are `view_*` here, and `EbPageInfo` carries the
+// page's `start` in that flow. A library built for another ABI is a build
+// mistake, and the app's startup check says so.
 
 #include <stdatomic.h>
 #include <stdint.h>
@@ -150,7 +151,7 @@ uint64_t quire_engine_lease(EbEngine *engine) {
 
 // ---- 全书坐标 ⇄ (章, 章内坐标) ----
 //
-// The engine's flow session is in chapter-local coordinates: a place is a
+// The engine's view session is in chapter-local coordinates: a place is a
 // chapter and a distance into it. The Scroll is one column, so the host keeps
 // the chapter tops — a prefix sum of the heights the engine reports, which are
 // estimates until a chapter has been laid out. A top moves when a chapter above
@@ -207,8 +208,8 @@ static int32_t flow_spine_at(float y) {
 }
 
 // A book y as the engine's place. Caller holds the lock.
-static EbFlowPos flow_pos_at(float y) {
-    EbFlowPos pos = {0, 0.0f};
+static EbViewPos flow_pos_at(float y) {
+    EbViewPos pos = {0, 0.0f};
     int32_t spine = flow_spine_at(y);
     if (spine < 0) {
         return pos;
@@ -230,7 +231,7 @@ static float flow_total(void) {
 // Asking the engine for one chapter's height costs its lock, so it happens
 // outside ours.
 static float flow_chapter_height(EbEngine *engine, uint32_t spine) {
-    EbFlowChapter chapter = eb_plain_flow_estimate(engine, spine);
+    EbViewChapter chapter = eb_plain_view_estimate(engine, spine);
     return chapter.ok ? chapter.height : 0.0f;
 }
 
@@ -248,7 +249,7 @@ static void flow_table_build(EbEngine *engine);
 // A streamed book gains chapters while it is open: the table is rebuilt when
 // the count stopped matching. One call to the engine, no layout.
 static void flow_table_ensure(EbEngine *engine) {
-    if (engine != flow_engine || eb_plain_flow_chapter_count(engine) != flow_count) {
+    if (engine != flow_engine || eb_plain_view_chapter_count(engine) != flow_count) {
         flow_table_build(engine);
     }
 }
@@ -256,7 +257,7 @@ static void flow_table_ensure(EbEngine *engine) {
 // One entry per chapter, from the engine's estimates: an open book costs a call
 // per chapter, not a layout per chapter.
 static void flow_table_build(EbEngine *engine) {
-    uint32_t count = eb_plain_flow_chapter_count(engine);
+    uint32_t count = eb_plain_view_chapter_count(engine);
     if (count > QUIRE_FLOW_MAX) {
         count = QUIRE_FLOW_MAX;
     }
@@ -285,14 +286,14 @@ int32_t quire_flow_band_lease(uint64_t address, float y, float height,
     if (engine != NULL && height > 0) {
         flow_table_ensure(engine);
         flow_lock_take();
-        EbFlowPos pos = flow_pos_at(y);
+        EbViewPos pos = flow_pos_at(y);
         uint32_t last = flow_pos_at(y + height).spine;
         flow_lock_drop();
 
-        EbFlowTileOptions options;
+        EbViewTileOptions options;
         memset(&options, 0, sizeof(options));
         options.size = (uint32_t)sizeof(options);
-        options.version = EB_FLOW_TILE_OPTIONS_VERSION;
+        options.version = EB_VIEW_TILE_OPTIONS_VERSION;
         options.pos = pos;
         options.height = height;
         options.scale = scale;
@@ -300,7 +301,7 @@ int32_t quire_flow_band_lease(uint64_t address, float y, float height,
         options.paper = paper;
         options.bold = bold;
         options.skip_images = skip_images;
-        rc = eb_plain_flow_tile(engine, &options, path);
+        rc = eb_plain_view_tile(engine, &options, path);
 
         // 这一块碰到的章排出来了：它们的高度不再是估计值。宽度最多两章。
         if (rc == 0) {
@@ -317,7 +318,7 @@ int32_t quire_flow_band_lease(uint64_t address, float y, float height,
 // 是要在锁被别人握着的时候把它松开，所以这一问永远立刻返回，主线程可以每
 // 开始画一块就问一次。
 void quire_flow_cancel(EbEngine *engine) {
-    eb_plain_flow_cancel(engine);
+    eb_plain_view_cancel(engine);
 }
 
 // 一个流坐标落在哪一章、章内几分之几、全书几分之几，一次问完。
@@ -352,9 +353,9 @@ QuirePlace quire_flow_place_lease(uint64_t address, float y) {
             }
         }
         flow_lock_take();
-        EbFlowPos pos = flow_pos_at(y);
+        EbViewPos pos = flow_pos_at(y);
         flow_lock_drop();
-        float percent = eb_plain_flow_progress(engine, pos);
+        float percent = eb_plain_view_progress(engine, pos);
         place.percent = percent < 0.0f ? 0.0f : percent;
         // 刚量过这一章：总高跟着变。跟着滚动的这一问顺手把它带回来，
         // 主线程就不必为「内容多高了」再问一次引擎（那把锁可能正被画带子
@@ -382,7 +383,7 @@ void quire_selection_free(EbSelection *selection) {
     eb_plain_selection_free(selection);
 }
 
-static void layout_options(EbLayoutOptions *options, uint32_t spine, uint32_t scroll,
+static void layout_options(EbLayoutOptions *options, uint32_t spine,
                            float width, float height, float top, float right,
                            float bottom, float left, float font_scale,
                            float line_scale, float letter_px, float word_px,
@@ -391,7 +392,6 @@ static void layout_options(EbLayoutOptions *options, uint32_t spine, uint32_t sc
     options->size = (uint32_t)sizeof(*options);
     options->version = EB_LAYOUT_OPTIONS_VERSION;
     options->spine = spine;
-    (void)scroll;  // 分页与滚动列都由 spine + 视口决定，引擎不再收这个开关
     options->width = width;
     options->height = height;
     options->top = top;
@@ -408,14 +408,15 @@ static void layout_options(EbLayoutOptions *options, uint32_t spine, uint32_t sc
     options->profile = profile;
 }
 
-// Lays a chapter out; `scroll` picks the page flow or the chapter's column.
-int32_t quire_layout(EbEngine *engine, uint32_t spine, uint32_t scroll,
+// Lays a chapter out. Since 0.13.0 there is one layout per chapter — the content
+// flow with page breakpoints — and the viewport is all that picks the window.
+int32_t quire_layout(EbEngine *engine, uint32_t spine,
                      float width, float height, float top, float right,
                      float bottom, float left, float font_scale,
                      float line_scale, float letter_px, float word_px,
                      uint32_t align, uint32_t rules, uint32_t profile) {
     EbLayoutOptions options;
-    layout_options(&options, spine, scroll, width, height, top, right, bottom,
+    layout_options(&options, spine, width, height, top, right, bottom,
                    left, font_scale, line_scale, letter_px, word_px, align,
                    rules, profile);
     return eb_plain_layout(engine, &options);
@@ -430,10 +431,10 @@ int32_t quire_scroll_begin(EbEngine *engine, float width, float height,
                            float word_px, uint32_t align, uint32_t rules,
                            uint32_t profile) {
     EbLayoutOptions options;
-    layout_options(&options, 0, 0, width, height, top, right, bottom, left,
+    layout_options(&options, 0, width, height, top, right, bottom, left,
                    font_scale, line_scale, letter_px, word_px, align, rules,
                    profile);
-    int32_t rc = eb_plain_flow_begin(engine, &options);
+    int32_t rc = eb_plain_view_begin(engine, &options);
     if (rc < 0) {
         return rc;
     }
@@ -454,7 +455,7 @@ QuireFlowChapter quire_flow_chapter(EbEngine *engine, uint32_t index) {
     if (engine == NULL) {
         return out;
     }
-    EbFlowChapter chapter = eb_plain_flow_chapter(engine, index);
+    EbViewChapter chapter = eb_plain_view_chapter(engine, index);
     if (!chapter.ok) {
         return out;
     }
@@ -498,7 +499,7 @@ float quire_flow_line_y(EbEngine *engine, uint32_t spine, uint32_t line) {
     if (engine == NULL) {
         return -1.0f;
     }
-    EbFlowPos pos = eb_plain_flow_line(engine, spine, line);
+    EbViewPos pos = eb_plain_view_line(engine, spine, line);
     if (pos.spine == UINT32_MAX) {
         return -1.0f;
     }
@@ -513,7 +514,7 @@ float quire_flow_anchor_y(EbEngine *engine, uint32_t spine, const char *fragment
     if (engine == NULL || fragment == NULL) {
         return -1.0f;
     }
-    EbFlowPos pos = eb_plain_flow_anchor(engine, spine, fragment);
+    EbViewPos pos = eb_plain_view_anchor(engine, spine, fragment);
     if (pos.spine == UINT32_MAX) {
         return -1.0f;
     }
@@ -529,9 +530,9 @@ float quire_flow_progress(EbEngine *engine, float y) {
         return -1.0f;
     }
     flow_lock_take();
-    EbFlowPos pos = flow_pos_at(y);
+    EbViewPos pos = flow_pos_at(y);
     flow_lock_drop();
-    return eb_plain_flow_progress(engine, pos);
+    return eb_plain_view_progress(engine, pos);
 }
 
 // Where a point in the column falls in the text: the chapter, the line, the
@@ -543,10 +544,10 @@ QuireFlowHit quire_flow_hit(EbEngine *engine, float x, float y) {
         return out;
     }
     flow_lock_take();
-    EbFlowPos pos = flow_pos_at(y);
+    EbViewPos pos = flow_pos_at(y);
     float top = flow_tops[pos.spine];
     flow_lock_drop();
-    EbFlowHit hit = eb_plain_flow_hit(engine, pos, x, 0.0f);
+    EbViewHit hit = eb_plain_view_hit(engine, pos, x, 0.0f);
     if (!hit.ok) {
         return out;
     }
