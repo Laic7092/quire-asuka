@@ -1,6 +1,6 @@
 // The book engine's C ABI, shaped for Asuka.
 //
-// ebook-engine 0.13.1's scalar surface takes an opaque `EbEngine *` and, for
+// ebook-engine 0.13.2's scalar surface takes an opaque `EbEngine *` and, for
 // layout, a `const EbLayoutOptions *`; a selection is an `EbSelection *` whose
 // rectangles and text only the library can read. Asuka's `extern` passes
 // structs by value and can't read memory behind a `Pointer`, so this file is
@@ -19,7 +19,7 @@
 //   * both release functions have the signature Asuka's `extern type` wants
 //     (one pointer, no result).
 //
-// `ebook_abi.h` beside this file is the 0.13.1 header (ABI 6): the library for
+// `ebook_abi.h` beside this file is the 0.13.2 header (ABI 6): the library for
 // the host is in `lib/<target>/`, and both are the same release. From 0.13.0 a
 // chapter has one layout — a chapter-local content flow plus page breakpoints
 // — so the old `flow_*` names are `view_*` here, and `EbPageInfo` carries the
@@ -248,6 +248,9 @@ QuireViewHit quire_view_hit(EbEngine *engine, uint32_t spine, float y, float x) 
     if (engine == NULL || spine >= eb_plain_view_chapter_count(engine)) {
         return out;
     }
+    // The hit may be answered from a prefix tile; the callers that follow it
+    // (line text, selection) read the chapter laid out last. Make it this one.
+    (void)eb_plain_view_chapter(engine, spine);
     EbViewPos pos;
     pos.spine = spine;
     pos.y = y;

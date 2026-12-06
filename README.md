@@ -95,10 +95,10 @@ BookPage（原生位图视图）
 
 - 阅读页是应用的根层覆盖视图，不是系统 sheet；纸张覆盖状态栏区域。
 
-引擎按 ebook-engine **0.13.1** 的 C ABI（ABI 6）构建（`[c.prebuilt]` 的库里要有
+引擎按 ebook-engine **0.13.2** 的 C ABI（ABI 6）构建（`[c.prebuilt]` 的库里要有
 `eb_plain_metadata` / `eb_plain_selection_*` / `eb_plain_locator_*` /
 `eb_plain_new_book` / `eb_plain_view_*` / `eb_plain_view_index_*`，以及 postcard
-面的 `eb_request`）。0.13.1 是破坏性版本：一章只有一份排版——章内连续流加页
+面的 `eb_request`）。0.13.0 是破坏性版本：一章只有一份排版——章内连续流加页
 切点——分页只是把视口吸附到页切点，滚动是自由视口。C ABI 里的 `flow_*` 因此
 全部改名成 `view_*`（结构体 `EbFlow*` → `EbView*`，`EB_FLOW_*` → `EB_VIEW_*`），
 `EbPageInfo` 多了 `start`（页顶在这份流里的位置），`EB_ABI_VERSION` 是 6；本应用

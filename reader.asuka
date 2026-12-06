@@ -954,6 +954,7 @@ component Reader(book: lib.Book) {
     let loc = engine.viewHit(engineId, chapter, y, x)
     if loc.spine < 0 { return }
     let line = int(loc.line)
+    if selOn && chapter != selChapter { clearSelection() }
     if selOn {
       if nearStart(line, int(loc.byte)) {
         selAnchorLine = selEndLine
@@ -1093,7 +1094,7 @@ component Reader(book: lib.Book) {
       locator: startLocator, endLocator: endLocator,
     )
     clearSelection()
-    refreshMarks(visibleChapters())
+    if library.mode == "scroll" { refreshMarks(visibleChapters()) } else { refreshMarks([spine]) }
   }
 
   /// 搜索命中在页/带子上的那一块。两端都是稳定位置。
@@ -1131,11 +1132,15 @@ component Reader(book: lib.Book) {
       goTo(chapter, 0)
       return
     }
+    let start = "{local}:{hit.node}:{hit.offset}"
+    let stop = "{local}:{hit.node}:{hit.end}"
     findChapter = local
-    findStart = "{local}:{hit.node}:{hit.offset}"
-    findEnd = "{local}:{hit.node}:{hit.end}"
+    // `goTo` clears a previous find; set this one after it.
+    goTo(chapter, 0, locator: start)
+    findStart = start
+    findEnd = stop
     findRects = []
-    goTo(chapter, 0, locator: findStart)
+    refreshFind()
   }
 
   fn findNext() {
@@ -2111,7 +2116,7 @@ component Reader(book: lib.Book) {
               on dropBookmark(id) { library.removeBookmark(id) }
               on dropNote(id) {
                 library.removeNote(id)
-                refreshMarks(visibleChapters())
+                if library.mode == "scroll" { refreshMarks(visibleChapters()) } else { refreshMarks([spine]) }
               }
               on image(i) { showImage(i) }
             })
