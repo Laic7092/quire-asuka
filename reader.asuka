@@ -348,15 +348,24 @@ component Reader(book: lib.Book) {
   /// 都是章内行号；选区不跨章。
   state selOn = false
   state selChapter = 0
+  state selAnchorSpine = 0
   state selAnchorLine = 0
   state selAnchorByte = 0
+  state selFocusSpine = 0
   state selFocusLine = 0
   state selFocusByte = 0
+  /// 两端是稳定 locator：滚动模式可以跨章，分页模式只是同一章的两端。
+  state selAnchorLocator = ""
+  state selFocusLocator = ""
   /// 规范化后的起点和终点：存下的笔记按它记，不按手指的方向。
+  state selStartSpine = 0
   state selStartLine = 0
   state selStartByte = 0
+  state selEndSpine = 0
   state selEndLine = 0
   state selEndByte = 0
+  state selStartLocator = ""
+  state selEndLocator = ""
   state selText = ""
   /// 选区、笔记、搜索命中的矩形，都是**章内流坐标**：一页加上页顶，一块
   /// 带子加上它自己的 y，就能画在该画的地方。
@@ -849,7 +858,7 @@ component Reader(book: lib.Book) {
   fn placeLocator() -> string {
     if !engine.isOpen(engineId) || windowed || pages <= 0 { return "" }
     if chapterHeight(spine) <= 0 { return "" }
-    return engine.locatorAt(engineId, page, pageMargins.left + 2, pageMargins.top + 2)
+    return engine.viewLocatorAt(engineId, spine, page, pageMargins.left + 2, pageMargins.top + 2)
   }
 
   /// A place in the column as a stable address.
@@ -858,8 +867,7 @@ component Reader(book: lib.Book) {
     // view_hit takes flow coordinates: x = 0 is the text column's left edge.
     let hit = engine.viewHit(engineId, chapter, y + 1, 2)
     if hit.spine < 0 { return "" }
-    let range = engine.locatorRange(engineId, hit.line, hit.byte, hit.line, hit.byte)
-    return range.split("|").first() ?? ""
+    return engine.viewLocator(engineId, chapter, int(hit.line), int(hit.byte))
   }
 
   /// The chapter whose pictures the contents sheet lists.
@@ -875,7 +883,7 @@ component Reader(book: lib.Book) {
     if !engine.isOpen(engineId) { return [] }
     let chapter = imageChapterNow()
     if chapterHeight(chapter) <= 0 { return [] }
-    return engine.images(engineId)
+    return engine.viewImages(engineId, imageChapterNow())
   }
 
   fn showImage(imageId: int) {
@@ -890,7 +898,7 @@ component Reader(book: lib.Book) {
     let path = fs.join([pagesDir(), "img-{book.id}-{chapter}-{image.id}-{bandTag(chapter)}.eqp"])
     if !fs.exists(path) {
       try? fs.mkdirAll(pagesDir())
-      if !engine.writeImage(engineId, imageId: image.id, path: path) {
+      if !engine.viewWriteImage(engineId, chapter, imageId: image.id, path: path) {
         snackbar("这张图打不开")
         return
       }
@@ -950,34 +958,42 @@ component Reader(book: lib.Book) {
     let loc = engine.viewHit(engineId, chapter, y, x)
     if loc.spine < 0 { return }
     let line = int(loc.line)
-    if selOn && chapter != selChapter { clearSelection() }
     if selOn {
-      if nearStart(line, int(loc.byte)) {
+      if nearStart(chapter, line, int(loc.byte)) {
+        selAnchorSpine = selEndSpine
         selAnchorLine = selEndLine
         selAnchorByte = selEndByte
-      } else {
-        selAnchorLine = selStartLine
-        selAnchorByte = selStartByte
+        selAnchorLocator = selEndLocator
       }
+      selFocusSpine = chapter
       selFocusLine = line
       selFocusByte = int(loc.byte)
-      selChapter = chapter
+      selFocusLocator = engine.viewLocator(engineId, chapter, line, int(loc.byte))
+      selChapter = selStartSpine
       chrome = false
       updateSelection()
       return
     }
-    let word = lib.wordAt(engine.lineText(engineId, line), int(loc.byte))
+    let word = lib.wordAt(engine.viewLineText(engineId, chapter, line), int(loc.byte))
+    if word.end <= word.start { return }
+    selAnchorSpine = chapter
     selAnchorLine = line
     selAnchorByte = word.start
+    selFocusSpine = chapter
     selFocusLine = line
     selFocusByte = word.end
-    if word.end <= word.start { return }
+    selAnchorLocator = engine.viewLocator(engineId, chapter, line, word.start)
+    selFocusLocator = engine.viewLocator(engineId, chapter, line, word.end)
     selChapter = chapter
     chrome = false
     updateSelection()
   }
 
-  fn nearStart(line: int, byte: int) -> bool {
+  fn nearStart(chapter: int, line: int, byte: int) -> bool {
+    if chapter < selStartSpine { return true }
+    if chapter > selEndSpine { return false }
+    if chapter == selStartSpine && chapter != selEndSpine { return true }
+    if chapter == selEndSpine && chapter != selStartSpine { return false }
     if line < selStartLine { return true }
     if line > selEndLine { return false }
     if selStartLine == selEndLine {
@@ -989,30 +1005,41 @@ component Reader(book: lib.Book) {
     return (byte - selStartByte).abs() <= (byte - selEndByte).abs()
   }
 
-  /// 按住拖：远的那一端跟到手指下的字。选区不跨章；手指出了这一章就停在边上。
+  /// 按住拖：远的那一端跟到手指下的字。端点带自己的章，所以滚动模式
+  /// 可以跨章；分页模式只挂一章。
   fn extendSelectionAt(chapter: int, y: float, x: float) {
-    if !selOn || !engine.isOpen(engineId) || chapter != selChapter { return }
+    if !selOn || !engine.isOpen(engineId) { return }
     let loc = engine.viewHit(engineId, chapter, y, x)
     if loc.spine < 0 { return }
+    selFocusSpine = chapter
     selFocusLine = int(loc.line)
     selFocusByte = int(loc.byte)
+    selFocusLocator = engine.viewLocator(engineId, chapter, int(loc.line), int(loc.byte))
     updateSelection()
   }
 
   fn updateSelection() {
-    let sel = engine.viewSelect(engineId, selChapter, selAnchorLine, selAnchorByte, selFocusLine, selFocusByte)
+    if selAnchorLocator.isEmpty() || selFocusLocator.isEmpty() { return }
+    let sel = engine.viewSelectLocator(engineId, selAnchorLocator, selFocusLocator)
     if sel == none { return }
     let start = engine.selectionStart(sel)
     let end = engine.selectionEnd(sel)
-    selStartLine = int(start.line)
-    selStartByte = int(start.byte)
-    selEndLine = int(end.line)
-    selEndByte = int(end.byte)
+    selStartSpine = int(start.spine)
+    selStartLocator = engine.selectionStartLocator(sel)
+    selEndSpine = int(end.spine)
+    selEndLocator = engine.selectionEndLocator(sel)
+    let startPlace = engine.locate(engineId, selStartLocator)
+    let endPlace = engine.locate(engineId, selEndLocator)
+    selStartLine = startPlace.line
+    selStartByte = startPlace.byte
+    selEndLine = endPlace.line
+    selEndByte = endPlace.byte
+    selChapter = selStartSpine
     selText = engine.selectionText(sel)
     var rects: [FlowMark] = []
     var i = 0
     for rect in engine.selectionRects(sel) {
-      rects.push(FlowMark(chapter: selChapter, key: "s.{i}", x: rect.x, y: rect.y, w: rect.w, h: rect.h))
+      rects.push(FlowMark(chapter: rect.spine, key: "s.{i}", x: rect.x, y: rect.y, w: rect.w, h: rect.h))
       i += 1
     }
     selRects = rects
@@ -1041,7 +1068,7 @@ component Reader(book: lib.Book) {
         var sel: engine.Selection? = none
         if !note.locator.isEmpty() {
           let end = if note.endLocator.isEmpty() { note.locator } else { note.endLocator }
-          sel = engine.viewSelectLocator(engineId, chapter, note.locator, end)
+          sel = engine.viewSelectLocator(engineId, note.locator, end)
         }
         if sel == none {
           sel = engine.viewSelect(engineId, chapter, note.startLine, note.startByte, note.endLine, note.endByte)
@@ -1061,19 +1088,17 @@ component Reader(book: lib.Book) {
   /// 现在的选区存成一条笔记（`text` 为空时是一条高亮）。
   fn keepSelection(text: string) {
     if !selOn || !engine.isOpen(engineId) { return }
-    let h = chapterHeight(selChapter)
-    let lineY = engine.viewLineY(engineId, selChapter, selStartLine)
+    let h = chapterHeight(selStartSpine)
+    let lineY = engine.viewLineY(engineId, selStartSpine, selStartLine)
     let percent = if h > 0 && lineY >= 0 { lineY / h } else { 0.0 }
     var startLocator = ""
     var endLocator = ""
     if !windowed {
-      let range = engine.locatorRange(engineId, selStartLine, selStartByte, selEndLine, selEndByte)
-      let parts = range.split("|")
-      startLocator = parts.first() ?? ""
-      if parts.count() > 1 { endLocator = parts[1] }
+      startLocator = selStartLocator
+      endLocator = selEndLocator
     }
     let _kept = library.addNote(
-      book.id, chapter: windowBase + selChapter,
+      book.id, chapter: windowBase + selStartSpine,
       startLine: selStartLine, startByte: selStartByte,
       endLine: selEndLine, endByte: selEndByte,
       percent: percent, quote: lib.squash(selText), text: text,
@@ -1089,7 +1114,7 @@ component Reader(book: lib.Book) {
     if findStart.isEmpty() || !engine.isOpen(engineId) || !columnReady { return }
     if chapterHeight(findChapter) <= 0 { return }
     let stop = if findEnd.isEmpty() { findStart } else { findEnd }
-    let sel = engine.viewSelectLocator(engineId, findChapter, findStart, stop)
+    let sel = engine.viewSelectLocator(engineId, findStart, stop)
     if sel == none { return }
     var rects: [FlowMark] = []
     var i = 0
@@ -1357,7 +1382,7 @@ component Reader(book: lib.Book) {
     // `resolveLink` reads the chapter laid out last: make it the one the link
     // was tapped in.
     if chapterHeight(from) <= 0 { return }
-    let target = engine.resolveLink(engineId, href)
+    let target = engine.viewResolveLink(engineId, from, href)
     if !target.ok { return }
     if target.external {
       device.openURL(href)

@@ -50,9 +50,12 @@ test "a place kept as a locator is the same words at another type size" {
   let wordAfter = lib.wordAt(lineAfter, where.byte)
   expect(sliceBytes(lineAfter, wordAfter.start, wordAfter.end) == word)
 
-  // 同一句话在另一章里找不到：位置说的是章、段和段内字节，三个都在。
+  // 位置自己带着章；先排别章再回来，仍然落在同一行/字节。
   let _other = engine.layout(id, 1, 390, 844, locatorMargins, 1.4, 1.6)
-  expect(engine.locate(id, locator).page < 0)
+  let again = engine.locate(id, locator)
+  expect(again.page >= 0)
+  expect(again.line == where.line)
+  expect(again.byte == where.byte)
 }
 
 test "a selection kept as a locator range is the same text at another type size" {

@@ -166,6 +166,30 @@ test "a selection's rectangles are chapter coordinates" {
   expect(engine.viewSelect(id, 0, hit.line, 0, hit.line, 0) == none)
 }
 
+test "a selection spans two chapters through locators" {
+  let id = engine.newBook("cross")
+  let _a = engine.appendChapter(id, "第一", "第一段有很多字，用来排出好几行。".repeat(30))
+  let _b = engine.appendChapter(id, "第二", "第二段也有很多字，接着上一章。".repeat(30))
+  let _count = openView(id)
+  expect(engine.viewChapter(id, 0) > 0)
+  expect(engine.viewChapter(id, 1) > 0)
+  let a = engine.viewLocator(id, 0, 0, 0)
+  let b = engine.viewLocator(id, 1, 1, 0)
+  expect(!a.isEmpty() && !b.isEmpty())
+  let sel = engine.viewSelectLocator(id, a, b)
+  if sel != none {
+    let rects = engine.selectionRects(sel)
+    var sawFirst = false
+    var sawSecond = false
+    for rect in rects {
+      if rect.spine == 0 { sawFirst = true }
+      if rect.spine == 1 { sawSecond = true }
+    }
+    expect(sawFirst && sawSecond)
+    expect(!engine.selectionText(sel).isEmpty())
+  }
+}
+
 test "a band can be drawn without its pictures and then completed" {
   let id = openSample()
   let _count = openView(id)

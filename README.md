@@ -95,14 +95,13 @@ BookPage（原生位图视图）
 
 - 阅读页是应用的根层覆盖视图，不是系统 sheet；纸张覆盖状态栏区域。
 
-引擎按 ebook-engine **0.13.3** 的 C ABI（ABI 6）构建（`[c.prebuilt]` 的库里要有
-`eb_plain_metadata` / `eb_plain_selection_*` / `eb_plain_locator_*` /
-`eb_plain_new_book` / `eb_plain_view_*` / `eb_plain_view_index_*`，以及 postcard
-面的 `eb_request`）。0.13.0 是破坏性版本：一章只有一份排版——章内连续流加页
-切点——分页只是把视口吸附到页切点，滚动是自由视口。C ABI 里的 `flow_*` 因此
-全部改名成 `view_*`（结构体 `EbFlow*` → `EbView*`，`EB_FLOW_*` → `EB_VIEW_*`），
-`EbPageInfo` 多了 `start`（页顶在这份流里的位置），`EB_ABI_VERSION` 是 6；本应用
-的 `Engine`/`PageInfo` 绑定与 `expectedAbi` 都跟着改了。
+引擎按 ebook-engine **0.14.0** 的 C ABI（ABI 8）构建（`[c.prebuilt]` 的库里要有
+`eb_plain_metadata` / `eb_plain_new_book` / `eb_plain_view_*` /
+`eb_plain_view_index_*`，以及 postcard 面的 `eb_request`）。0.14.0 删除了旧的
+`eb_plain_layout` / `eb_plain_page_*` / `eb_plain_hit/locator_*/select` 入口：
+一章只有一份排版——章内连续流加页切点——分页只是把视口吸附到页切点，滚动是
+自由视口。位置的稳定形式只有 locator（`spine:node:offset`），页号、行号和
+百分比都是投影；`Engine`/`PageInfo` 绑定与 `expectedAbi` 都跟着 ABI 8 改了。
 
 再往前：0.4.0 把句柄改成了不透明
 指针（Asuka 里是 `extern type Engine`，最后一个引用走时自动关闭），排版参数
