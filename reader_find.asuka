@@ -15,6 +15,9 @@ component Find(id: engine.Engine?, windowed: bool = false, base: int = 0, loaded
   let env = environment()
   let list = Ref()
   let field = Ref()
+  /// Every span of a result's context carries this link: the text takes the
+  /// touch itself, so a tap on it is reported as a link and nothing else.
+  let rowLink = "quire-find-row"
 
   state query = initial
   state hits: [engine.FindHit] = []
@@ -75,14 +78,18 @@ component Find(id: engine.Engine?, windowed: bool = false, base: int = 0, loaded
 
   /// 前后文里的命中本身画上底色，而不是靠一对「」：一眼看到的是词，
   /// 不是标点。Span 的零字段（字号、颜色）跟着 RichText 的。
+  ///
+  /// 每一段都挂着同一个链接：RichText 只报 link，它的文字层把触摸吃掉，
+  /// 冒不到上面那一行的 on press，所以点正文要靠这个链接。颜色自己给，
+  /// 否则带链接的那段会按 accent 上色。
   fn contextSpans(hit: engine.FindHit) -> [Span] {
     let mark = if library.theme == "night" { #6ea8fe44 } else { #0a84ff26 }
     var out: [Span] = []
-    if hit.ellipsisBefore { out.push(Span(text: "…", color: palette.muted)) }
-    if !hit.before.isEmpty() { out.push(Span(text: hit.before)) }
-    out.push(Span(text: hit.text, background: mark))
-    if !hit.after.isEmpty() { out.push(Span(text: hit.after)) }
-    if hit.ellipsisAfter { out.push(Span(text: "…", color: palette.muted)) }
+    if hit.ellipsisBefore { out.push(Span(text: "…", color: palette.muted, link: rowLink)) }
+    if !hit.before.isEmpty() { out.push(Span(text: hit.before, color: palette.ink, link: rowLink)) }
+    out.push(Span(text: hit.text, color: palette.ink, background: mark, link: rowLink))
+    if !hit.after.isEmpty() { out.push(Span(text: hit.after, color: palette.ink, link: rowLink)) }
+    if hit.ellipsisAfter { out.push(Span(text: "…", color: palette.muted, link: rowLink)) }
     return out
   }
 
@@ -232,6 +239,12 @@ component Find(id: engine.Engine?, windowed: bool = false, base: int = 0, loaded
                 RichText(contextSpans(hit)) {
                   color: palette.ink
                   lines: 3
+                  // 正文自己吃触摸，所以点它只能走链接：它的每一段都挂
+                  // 着这个链接，点哪里都是点了这一条。
+                  on link(_) {
+                    emit go(hits, i, ranQuery)
+                    dismiss()
+                  }
                 }
               }
             }

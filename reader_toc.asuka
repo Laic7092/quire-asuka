@@ -159,12 +159,21 @@ component Contents(items: [engine.TocItem], at: int, book: string, images: [engi
     0
   }
 
-  // Open where the reader is, not at the first chapter. Coming back to 目录
-  // scrolls there again; the other tabs keep their own list.
+  // 目录打开时当前章上面留几行。
+  let lookback = 4
+
+  // 各平台对 scrollToItem 的解释不一样：iOS 和 Android 把这一行放到顶部，
+  // 桌面和 web 只滚到“能看见”为止（在下面就从底边露出来、在上面就贴着顶）。
+  // 所以滚两次，各平台取自己那一次的结果：先滚到当前章下面几行（桌面上当前
+  // 章于是到了底部再往上挪几行的位置），再滚到上面几行（iOS 上当前章落到
+  // 顶部往下几行；桌面上那一行本来就在屏幕里，这一下什么也不做）。两边都
+  // 落在中间附近。
   task("{tabIndex(tab)}") {
     if tab != .toc { return }
     await sleep(30ms)
-    list.scrollToItem(here, animated: false)
+    list.scrollToItem(min(rows.count() - 1, here + lookback), animated: false)
+    await sleep(16ms)
+    list.scrollToItem(max(0, here - lookback), animated: false)
   }
 
   Column {
@@ -190,7 +199,7 @@ component Contents(items: [engine.TocItem], at: int, book: string, images: [engi
     }
     Segmented(["目录", "书签", "笔记"]) {
       selected: tabIndex(tab)
-      padding: [0, 20, 8, 20]
+      margin: [0, 20, 8, 20]
       on change(i) { tab = tabAt(i) }
     }
     if rows.isEmpty() {
