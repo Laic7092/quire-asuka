@@ -17,16 +17,37 @@ import AppKit
 typealias PageImage = NSImage
 #endif
 
-/// A long press that remembers where the finger went down. Its movement
-/// limit is off: a reader's finger is never perfectly still, and a press
-/// that fails after a few points never gets to grow a selection.
+/// A long press that remembers where the finger went down, and how far it has
+/// travelled since. The distance is what tells a press from a swipe: a finger
+/// already moving is a swipe — a scroll, or a page turned by hand — and a
+/// selection must not start under it. Once the press is recognized the finger
+/// may go anywhere; that movement is the selection's, not a swipe.
 #if canImport(UIKit)
 private final class PageHoldRecognizer: UILongPressGestureRecognizer {
+    /// How far a finger may drift before the press is recognized. Holding a
+    /// phone is not a still hand, but a swipe crosses this well inside
+    /// `minimumPressDuration`.
+    static let slop: CGFloat = 12
+
     var down: CGPoint = .zero
+    /// The farthest the finger has been from `down` before the press began.
+    private(set) var travelled: CGFloat = 0
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        travelled = 0
         if let touch = touches.first, let target = view { down = touch.location(in: target) }
         super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        // `.possible` is the window this guards: after `.began` the finger is
+        // dragging a selection, and its distance is the selection's.
+        if state == .possible, let touch = touches.first, let target = view {
+            let point = touch.location(in: target)
+            let dx = point.x - down.x, dy = point.y - down.y
+            travelled = max(travelled, (dx * dx + dy * dy).squareRoot())
+        }
+        super.touchesMoved(touches, with: event)
     }
 }
 #endif
@@ -106,6 +127,9 @@ private final class PageMapping {
     /// wherever it lands, rather than waiting for another long press.
     private var selecting = false
     #if canImport(UIKit)
+    /// The taps in the hand: one when a press turns into a selection. Made
+    /// once and kept prepared, so the first press is not the one that waits.
+    private let selectionFeedback = UISelectionFeedbackGenerator()
     private var hold: PageHoldRecognizer?
     private var adjust: UIPanGestureRecognizer?
     #endif
@@ -152,11 +176,12 @@ private final class PageMapping {
 #if canImport(UIKit)
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
         picture.addGestureRecognizer(tap)
-        // A long press starts a selection; moving while held extends it. Its
-        // movement limit is off, so a finger that drifts still begins one.
+        // A still finger held down starts a selection; moving while held
+        // extends it. A finger that moves first is a swipe, and the movement
+        // limit is what keeps it from becoming a selection.
         let hold = PageHoldRecognizer(target: self, action: #selector(handleLongPress(_:)))
-        hold.minimumPressDuration = 0.35
-        hold.allowableMovement = .greatestFiniteMagnitude
+        hold.minimumPressDuration = 0.5
+        hold.allowableMovement = PageHoldRecognizer.slop
         picture.addGestureRecognizer(hold)
         self.hold = hold
         // Once a selection exists, a drag from anywhere on the page moves its
@@ -167,6 +192,9 @@ private final class PageMapping {
         adjust.delegate = self
         picture.addGestureRecognizer(adjust)
         self.adjust = adjust
+        // Warm the taps up once: the first press is the reader's first
+        // selection, and it should not be the one that arrives late.
+        selectionFeedback.prepare()
 #else
         let click = NSClickGestureRecognizer(target: self, action: #selector(handleClick(_:)))
         picture.addGestureRecognizer(click)
@@ -190,9 +218,20 @@ private final class PageMapping {
         let point = recognizer.location(in: target)
         switch recognizer.state {
         case .began:
+            // A swipe that outlived the press is still a swipe: the recognizer
+            // fails on its own once the finger passes the limit, and this is
+            // the guard for the instant before it does.
+            if let hold = recognizer as? PageHoldRecognizer, hold.travelled > PageHoldRecognizer.slop {
+                return
+            }
             tapBlockedUntil = ProcessInfo.processInfo.systemUptime + 2
+            // The press is the selection starting: say so in the hand, and
+            // stay ready for the next one.
+            selectionFeedback.selectionChanged()
+            selectionFeedback.prepare()
             // Where the finger came down, not where the long press was
-            // recognized: with drift allowed, they can be far apart.
+            // recognized: the two are a few points apart, and the selection
+            // starts under the finger.
             let down = (recognizer as? PageHoldRecognizer)?.down ?? point
             events.hold(x: Double(down.x), y: Double(down.y))
         case .changed:

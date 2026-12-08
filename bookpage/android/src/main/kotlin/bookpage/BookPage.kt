@@ -18,6 +18,7 @@ import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import java.io.File
@@ -48,9 +49,12 @@ private class PageView(context: Context, private val events: BookPageEvents) : V
     private val main = Handler(Looper.getMainLooper())
 
     // The touches: a press that holds still starts a selection, motion while
-    // down extends it, and the click that ends one is not a page turn.
+    // down extends it, and the click that ends one is not a page turn. A
+    // finger that moves first is a swipe: it cancels the press instead of
+    // starting a selection under it.
     private var down = false
     private var dragging = false
+    private var moved = false
     private var pressX = 0f
     private var pressY = 0f
     private var blockedUntil = 0L
@@ -129,6 +133,7 @@ private class PageView(context: Context, private val events: BookPageEvents) : V
             MotionEvent.ACTION_DOWN -> {
                 down = true
                 dragging = false
+                moved = false
                 pressX = x
                 pressY = y
                 if (selecting) {
@@ -138,17 +143,20 @@ private class PageView(context: Context, private val events: BookPageEvents) : V
                     blockedUntil = now + 2000
                     events.hold(points(x), points(y))
                 } else {
-                    // A finger that drifts still begins a selection: the hold
-                    // has no movement limit, it is only cancelled by motion.
+                    // A still finger begins a selection; drift up to the hold's
+                    // limit is still a press.
                     val hold = Runnable {
                         if (down && !dragging) {
                             dragging = true
                             blockedUntil = SystemClock.uptimeMillis() + 2000
+                            // The press is the selection starting: say so in
+                            // the hand.
+                            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                             events.hold(points(pressX), points(pressY))
                         }
                     }
                     pendingHold = hold
-                    postDelayed(hold, 350)
+                    postDelayed(hold, 500)
                 }
             }
 
@@ -159,14 +167,13 @@ private class PageView(context: Context, private val events: BookPageEvents) : V
                 } else if (down) {
                     val dx = x - pressX
                     val dy = y - pressY
-                    // A few points of jitter are still a tap, unless a
-                    // selection is up: then the drag adjusts it.
-                    if (dx * dx + dy * dy < 25 && !selecting) return true
+                    // A few points of jitter are still a tap. Beyond that the
+                    // finger is swiping, and a swipe is not a press: the
+                    // pending hold goes away with it, and no selection starts
+                    // under a moving finger.
+                    if (dx * dx + dy * dy < 25) return true
+                    moved = true
                     cancelHold()
-                    dragging = true
-                    blockedUntil = now + 2000
-                    events.hold(points(pressX), points(pressY))
-                    events.drag(points(x), points(y))
                 }
             }
 
@@ -177,6 +184,12 @@ private class PageView(context: Context, private val events: BookPageEvents) : V
                     dragging = false
                     endedAt = now
                     events.release()
+                    performClick()
+                    return true
+                }
+                // The lift after a swipe is not a tap: no page turn either.
+                if (moved) {
+                    moved = false
                     performClick()
                     return true
                 }

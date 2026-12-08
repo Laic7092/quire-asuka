@@ -48,6 +48,11 @@ export function makeBookPage(events) {
   /// selection's, not a page turn.
   let selectionEnded = 0;
   let holdTimer = 0;
+  /// The pointer's kind, and whether it has moved past the tap's slop: a
+  /// mouse selects by dragging, a finger only by holding still first, and
+  /// the lift after a swipe is not a tap.
+  let touching = false;
+  let swiped = false;
 
   /// The highlights, over the page: the rectangles in the bitmap's own pixels.
   function paint() {
@@ -112,13 +117,18 @@ export function makeBookPage(events) {
     lastX = pressX;
     lastY = pressY;
     down = true;
+    touching = e.pointerType === "touch";
+    swiped = false;
     canvas.setPointerCapture?.(e.pointerId);
     // A finger that stays put starts a selection; a mouse never waits.
-    if (e.pointerType === "touch" && !dragging) {
+    if (touching && !dragging) {
       clearTimeout(holdTimer);
       holdTimer = setTimeout(() => {
         if (!down || dragging) return;
         dragging = true;
+        // The press is the selection starting: say so in the hand, where the
+        // browser can.
+        navigator.vibrate?.(10);
         events.hold(pressX, pressY);
       }, 500);
     }
@@ -135,6 +145,14 @@ export function makeBookPage(events) {
     if (!down) return;
     const dx = x - pressX, dy = y - pressY;
     if (dx * dx + dy * dy < 25 && !hasSelection) return;
+    // A finger that moves is swiping, not pressing: the pending hold goes
+    // away with it, and no selection starts under a moving finger. A mouse
+    // selects by dragging, as it does in any text.
+    if (touching && !hasSelection) {
+      swiped = true;
+      clearTimeout(holdTimer);
+      return;
+    }
     clearTimeout(holdTimer);
     dragging = true;
     events.hold(pressX, pressY);
@@ -150,6 +168,11 @@ export function makeBookPage(events) {
       events.release();
       return;
     }
+    // The lift after a swipe is not a tap: no page turn either.
+    if (swiped) {
+      swiped = false;
+      return;
+    }
     // The click that comes with a selection's lift is not a page turn.
     if (selectionEnded && Date.now() - selectionEnded < 800) return;
     events.press(lastX, lastY);
@@ -158,6 +181,7 @@ export function makeBookPage(events) {
   function cancelled() {
     clearTimeout(holdTimer);
     down = false;
+    swiped = false;
     if (dragging) {
       dragging = false;
       selectionEnded = Date.now();
