@@ -247,8 +247,7 @@ ebook-engine 的下载会校验 Release 中的 `SHA256SUMS`。需要从源码构
 .github/scripts/build-legado.sh linux-x64 ../legado-engine
 ```
 
-CI 通过 `ENGINE_VERSION` / `LEGADO_VERSION` 选择版本（钉在 `codemagic.yaml` 和
-`.github/workflows/` 里）：
+CI 通过 `ENGINE_VERSION` / `LEGADO_VERSION` 选择版本（钉在 `.github/workflows/` 里）：
 这本书的应用按 ebook-engine 的 C ABI 写（稳定位置、流式章节、高度索引、全文搜索），
 legado-engine 则提供 `legado_open` / `legado_search` / `legado_info` / `legado_toc` / `legado_content`
 这几个调用，0.3.0 又加了 `legado_download`（书源的文件，原样落盘）和 `legado_eval`
@@ -298,15 +297,6 @@ profile = "Quire Distribution"
 | Unsigned IPA | `macos-latest` | 获取 `ios-arm64` 的两个引擎，使用 Xcode 26+ 构建未签名设备 IPA |
 
 未签名产物位于 `dist/Quire-unsigned.ipa`，作为 `ios-unsigned-ipa` artifact 上传。构建流程使用临时自签证书与 stub profile 完成 Asuka 的签名步骤，随后移除签名。
-
-同一套流程也写在仓库根目录的 `codemagic.yaml` 里，Codemagic（https://codemagic.io）可直接用它构建，与 GitHub Actions 并存：
-
-| Workflow | 机器 | 内容 |
-| --- | --- | --- |
-| `tests` | `mac_mini_m2`（Xcode 26.6） | 获取 `macos-arm64` 的两个引擎，运行 `asuka check`、`asuka test`、`asuka test lib` |
-| `ios-ipa` | 同上 | 获取 `ios-arm64` 的两个引擎，构建未签名设备 IPA，`dist/*-unsigned.ipa` 作为 build 的 artifact 下载 |
-
-接入步骤：在 Codemagic 里添加本仓库，它会读到 `codemagic.yaml`；自动构建还需在应用的 Webhooks 设置里建一个 webhook。只有 `.md` 改动的提交由 `when.changeset` 跳过。固定 Xcode 版本改 `definitions` 里的 `xcode`，固定引擎版本把 `ENGINE_VERSION` 写成 tag。
 
 安装方式：
 
