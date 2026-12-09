@@ -147,7 +147,7 @@ let pagesBudget = 200_000_000
 /// Throws the page cache away when it outgrows its budget, and any half-written
 /// file a killed run left behind. Wholesale rather than by age: keeping an age
 /// per file is bookkeeping for something that is cheap to draw again.
-fn prunePages(budget: int) {
+fn prunePages(budget: int, keep: [string] = []) {
   let entries = (try? fs.walk(pagesDir())) ?? []
   var total = 0
   var pages: [string] = []
@@ -161,6 +161,10 @@ fn prunePages(budget: int) {
     }
     if !entry.name.hasSuffix(".eqp") { continue }
     total += (try? fs.stat(entry.path))?.size ?? 0
+    // Bands on screen are not the cache: a prune that took them would leave
+    // holes in the column until the next window. They count toward the
+    // budget, but they are not candidates.
+    if keep.contains(entry.path) { continue }
     pages.push(entry.path)
   }
   if total <= budget { return }
@@ -1402,7 +1406,8 @@ component Reader(book: lib.Book) {
   task("{windowBucket}:{columnReady}:{columnHeight.int()}:{scrollTile.int()}:{frame.width.int()}:{frame.height.int()}:{fileTag()}:{passTick}:{chapterRev}") {
     if library.mode != "scroll" || !columnReady || columnHeight <= 0 { return }
     if windowBucket % 64 == 0 {
-      await spawn { prunePages(pagesBudget) }
+      let keep = tiles.filter(t => !t.path.isEmpty()).map(t => t.path)
+      await spawn { prunePages(pagesBudget, keep: keep) }
     }
     syncMounted()
     ensureColumn()
@@ -1484,6 +1489,15 @@ component Reader(book: lib.Book) {
       ])
     }
 
+    // A band already on screen keeps the file it was drawn to. Its name
+    // carries every input that can change the picture, so a path that still
+    // matches is still this band; only one the column has not seen asks the
+    // file system.
+    var known: [string: string] = [:]
+    for t in tiles {
+      if !t.path.isEmpty() { known[t.key] = t.path }
+    }
+
     var next: [ScrollTile] = []
     if !mounted.isEmpty() {
       let lo = if content - tileNow > 0 { content - tileNow } else { 0.0 }
@@ -1497,17 +1511,23 @@ component Reader(book: lib.Book) {
           var h = tileNow
           if start + h > m.height { h = m.height - start }
           if h <= 0.0 { break }
+          let key = "{m.spine}:{start.int()}:{h.int()}"
           let full = fileOf(m.spine, start, h, "-f")
+          let text = fileOf(m.spine, start, h, "-t")
           var path = ""
-          if fs.exists(full) {
-            path = full
-          } else {
-            let text = fileOf(m.spine, start, h, "-t")
-            if fs.exists(text) { path = text }
+          if let old = known.get(key) {
+            if old == full || old == text { path = old }
+          }
+          if path.isEmpty() {
+            if fs.exists(full) {
+              path = full
+            } else if fs.exists(text) {
+              path = text
+            }
           }
           next.push(ScrollTile(
             chapter: m.spine, localY: start, top: scrollTopPad + m.top + start,
-            height: h, key: "{m.spine}:{start.int()}:{h.int()}", path: path,
+            height: h, key: key, path: path,
           ))
           start += tileNow
         }
@@ -1542,6 +1562,7 @@ component Reader(book: lib.Book) {
       if tag != fileTag() { return }
       if rc != 0 { continue }
       next[i] = ScrollTile(chapter: tile.chapter, localY: tile.localY, top: tile.top, height: tile.height, key: tile.key, path: text)
+      known[tile.key] = text
       tiles = next
       announceReady()
     }
@@ -1550,7 +1571,19 @@ component Reader(book: lib.Book) {
       for i in order {
         let tile = next[i]
         let full = fileOf(tile.chapter, tile.localY, tile.height, "-f")
-        if fs.exists(full) { continue }
+        if fs.exists(full) {
+          // A full version from a pass that was cut short: adopt it, and drop
+          // the text version it replaces.
+          if tile.path != full {
+            let text = fileOf(tile.chapter, tile.localY, tile.height, "-t")
+            if fs.exists(text) { try? fs.remove(text) }
+            next[i] = ScrollTile(chapter: tile.chapter, localY: tile.localY, top: tile.top, height: tile.height, key: tile.key, path: full)
+            known[tile.key] = full
+            tiles = next
+            announceReady()
+          }
+          continue
+        }
         engine.cancelBand(id)
         let rc = await engine.renderBand(
           id: id, spine: tile.chapter, y: tile.localY, height: tile.height, scale: scaleNow,
@@ -1561,6 +1594,7 @@ component Reader(book: lib.Book) {
         let text = fileOf(tile.chapter, tile.localY, tile.height, "-t")
         if fs.exists(text) { try? fs.remove(text) }
         next[i] = ScrollTile(chapter: tile.chapter, localY: tile.localY, top: tile.top, height: tile.height, key: tile.key, path: full)
+        known[tile.key] = full
         tiles = next
         announceReady()
       }
