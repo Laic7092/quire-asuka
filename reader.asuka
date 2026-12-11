@@ -329,6 +329,9 @@ component Reader(book: lib.Book) {
   /// session, and nothing else lays a chapter out again.
   state viewedKey = ""
   state columnReady = false
+  /// Whether the book carries pictures. Asked once when the view opens:
+  /// `capabilities` takes the engine lock, and a scroll asks per band.
+  state hasImages = false
   /// The session's mounted window height. The chapter tops and heights come
   /// from the session, not from a table here.
   state columnHeight = 0.0
@@ -533,6 +536,7 @@ component Reader(book: lib.Book) {
       columnReady = false
       return
     }
+    hasImages = engine.capabilities(engineId).images
     let key = viewKey()
     if columnReady && viewedKey == key {
       syncSessionStyle()
@@ -604,6 +608,27 @@ component Reader(book: lib.Book) {
   fn chapterTop(chapter: int) -> float = engine.sessionChapterTop(session, chapter)
   fn mountedHeight(chapter: int) -> float = engine.sessionChapterHeight(session, chapter)
 
+  /// A book with no pictures never needs the text-only pass: its two passes
+  /// draw the same pixels, and asking for both would decode every band twice.
+  fn drawsImages() -> bool = hasImages
+
+  /// Whether a new frame's bands are the ones already on screen. The data of a
+  /// band follows from its key, revision and `full` flag, so comparing those
+  /// (and its place) is enough to leave the view tree alone on a pass that
+  /// changed nothing.
+  fn sameTiles(a: [ScrollTile], b: [ScrollTile]) -> bool {
+    if a.count() != b.count() { return false }
+    for i in 0..<a.count() {
+      let x = a[i]
+      let y = b[i]
+      if x.key != y.key || x.revision != y.revision || x.full != y.full { return false }
+      if x.top != y.top || x.height != y.height { return false }
+      if x.pixelWidth != y.pixelWidth || x.pixelHeight != y.pixelHeight { return false }
+      if x.data.count() != y.data.count() { return false }
+    }
+    return true
+  }
+
   fn contentY() -> float {
     // `scrollAt` is the native Scroll's y; the column starts after the page's
     // top room.
@@ -638,7 +663,7 @@ component Reader(book: lib.Book) {
     }
     tiles = []
     frameWanted = engine.sessionOffset(session)
-    updateSessionFrame(skipImages: true)
+    updateSessionFrame(skipImages: !drawsImages())
     columnHeight = engine.sessionContentHeight(session)
     scrollAt = scrollTopPad + engine.sessionOffset(session)
     windowBucket = windowBucketOf(contentY())
@@ -700,7 +725,7 @@ component Reader(book: lib.Book) {
         pixelWidth: int(info.width), pixelHeight: int(info.height),
       ))
     }
-    if count > 0 || next.isEmpty() { tiles = next }
+    if !sameTiles(tiles, next) { tiles = next }
     columnHeight = engine.frameContentHeight(f)
     // The session may have settled somewhere other than the offset asked for:
     // it mounted a chapter above (the column grew, so every place below moved
@@ -1426,12 +1451,14 @@ component Reader(book: lib.Book) {
     let wanted = contentY()
     frameWanted = wanted
     if !engine.sessionScrollTo(session, engineId, wanted) { return }
-    updateSessionFrame(skipImages: !settled)
+    updateSessionFrame(skipImages: !settled && drawsImages())
   }
 
-  /// 手停下来了：同一个窗户安静这么久，就把这一窗缺的图补上。
+  /// 手停下来了：同一个窗户安静这么久，就把这一窗缺的图补上。没有图的
+  /// 书两类帧一样，不用再跑一趟。
   task("{windowBucket}:{columnReady}") {
     if library.mode != "scroll" || !columnReady || session == none { return }
+    if !drawsImages() { return }
     await sleep(120ms)
     settled = true
     passTick += 1

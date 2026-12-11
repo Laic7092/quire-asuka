@@ -57,12 +57,28 @@ private final class PageHoldRecognizer: UILongPressGestureRecognizer {
 }
 #endif
 
+/// Comparing a band's marks without redrawing them: most frames bring the
+/// same (often empty) list, and a highlight layer told to redraw on every
+/// band the reader crosses is a dropped frame of its own.
+private func sameHighlights(_ a: [Highlight], _ b: [Highlight]) -> Bool {
+    if a.count != b.count { return false }
+    for i in 0..<a.count {
+        if a[i].x != b[i].x || a[i].y != b[i].y || a[i].w != b[i].w ||
+            a[i].h != b[i].h || a[i].color != b[i].color {
+            return false
+        }
+    }
+    return true
+}
+
 /// The highlights over the page: the notes' and the live selection's. It
 /// sits in the page's own view, so it scrolls and resizes with it, and it
 /// takes no touch: the page's gestures must reach the page beneath.
 #if canImport(UIKit)
 private final class PageHighlightView: UIView {
-    var highlights: [Highlight] = [] { didSet { setNeedsDisplay() } }
+    var highlights: [Highlight] = [] {
+        didSet { if !sameHighlights(highlights, oldValue) { setNeedsDisplay() } }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -86,7 +102,9 @@ private final class PageHighlightView: UIView {
 }
 #else
 private final class PageHighlightView: NSView {
-    var highlights: [Highlight] = [] { didSet { needsDisplay = true } }
+    var highlights: [Highlight] = [] {
+        didSet { if !sameHighlights(highlights, oldValue) { needsDisplay = true } }
+    }
 
     override var isFlipped: Bool { true }
 
@@ -164,8 +182,11 @@ private final class PageMapping {
         let imageView = UIImageView()
         imageView.contentMode = .scaleToFill
         imageView.clipsToBounds = true
-        imageView.isOpaque = true
-        imageView.backgroundColor = .white
+        // A band's bitmap arrives a moment after its view. White there is a
+        // white block on the night's paper: leave the background to the tile,
+        // which is the palette's paper.
+        imageView.isOpaque = false
+        imageView.backgroundColor = .clear
         imageView.isUserInteractionEnabled = true
         picture = imageView
 #else
@@ -315,6 +336,7 @@ private final class PageMapping {
     }
 
     func setSelecting(_ value: Bool) {
+        if selecting == value { return }
         selecting = value
     }
 
