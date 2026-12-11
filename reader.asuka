@@ -204,8 +204,16 @@ struct ScrollTile {
   /// Where it sits in the Scroll, page top room included.
   top: float
   height: float
-  /// The engine's stable pixel identity for this band.
+  /// The band's view identity: chapter, start and height. It deliberately
+  /// leaves out the engine's `skip_images` flag — the text-only pass and the
+  /// complete one are the same view, and the picture is replaced in place.
   key: string
+  /// The engine's pixel version (`frame.revision`). Pixels from another
+  /// version are never reused, even in a view that keeps its place.
+  revision: int
+  /// `data` was drawn with its pictures. A full band already on screen is not
+  /// downgraded to the text-only pass; the complete frame later finds it done.
+  full: bool
   /// Raw RGBA pixels, one pixel to one device pixel.
   data: bytes = bytes()
   pixelWidth: int = 0
@@ -242,7 +250,8 @@ component Reader(book: lib.Book) {
   state sessionGen = 0
   /// The column offset the current frame was asked for. A frame for exactly
   /// this offset must not pull the Scroll back to where the finger was when
-  /// the task started.
+  /// the task started; a frame for another offset is a session correction, and
+  /// the difference — not the offset itself — is applied to the Scroll.
   state frameWanted = -1.0
   /// The reader's place: a chapter and a distance into its content. Every
   /// movement — a page turn, a table of contents row, a bookmark, a link — ends
@@ -656,23 +665,38 @@ component Reader(book: lib.Book) {
     let generation = engine.frameGeneration(f)
     if generation < sessionGen { return }
     sessionGen = generation
+    let revision = engine.frameRevision(f)
     let count = engine.frameTileCount(f)
     var next: [ScrollTile] = []
     for i in 0..<count {
       let info = engine.frameTile(f, i)
-      let key = "{info.key}"
+      // The view's identity is the band, not the pixels: a text-only frame and
+      // the complete one must land in the same native view, or every band a
+      // moving finger crosses is torn down and shows paper until it decodes.
+      let key = "{info.spine}:{info.y}:{info.pointsHeight}"
       var data = bytes()
+      var full = !skipImages
       for old in tiles {
-        if old.key == key { data = old.data; break }
+        if old.key != key || old.revision != revision { continue }
+        // Keep a full picture already decoded; a text-only one gives way to
+        // the complete frame that follows the hand.
+        if old.full || skipImages {
+          data = old.data
+          full = old.full
+        }
+        break
       }
       if data.isEmpty() {
-        if let fresh = engine.frameTileBytes(f, i) { data = fresh }
+        if let fresh = engine.frameTileBytes(f, i) {
+          data = fresh
+          full = !skipImages
+        }
       }
       if data.isEmpty() { continue }
       next.push(ScrollTile(
         chapter: int(info.spine), localY: info.y,
         top: scrollTopPad + info.top, height: info.pointsHeight,
-        key: key, data: data,
+        key: key, revision: revision, full: full, data: data,
         pixelWidth: int(info.width), pixelHeight: int(info.height),
       ))
     }
@@ -686,7 +710,12 @@ component Reader(book: lib.Book) {
     // back would pull the Scroll a notch backwards at every band.
     let got = engine.frameOffset(f)
     if frameWanted >= 0 && (got - frameWanted).abs() > 0.01 {
-      let native = scrollTopPad + got
+      // Mounting a chapter above moved every place in the column down by the
+      // same amount. Apply that shift to where the finger is now, not to the
+      // offset the frame was asked for: the finger has moved while the frame
+      // was painted, and going back to its old offset is what cut an upward
+      // gesture short.
+      let native = scrollAt + (got - frameWanted)
       scrollAt = native
       scrollTarget = native
       scrollTick += 1
@@ -1398,7 +1427,6 @@ component Reader(book: lib.Book) {
     frameWanted = wanted
     if !engine.sessionScrollTo(session, engineId, wanted) { return }
     updateSessionFrame(skipImages: !settled)
-    if settled { updateSessionFrame(skipImages: false) }
   }
 
   /// 手停下来了：同一个窗户安静这么久，就把这一窗缺的图补上。
@@ -1443,14 +1471,13 @@ component Reader(book: lib.Book) {
     await ensureChapter(at + 2)
   }
 
-  // The Scroll is moved here, after it has its new content height.
+  // The Scroll is moved here. `scrollTo` is sent as the flush ends, after the
+  // frames: the height and the tiles written before it are what it scrolls to,
+  // so there is nothing to wait for between the write and the move.
   task("{scrollTick}:{columnReady}:{frame.width.int()}:{frame.height.int()}") {
     if library.mode != "scroll" || !columnReady || scrollTarget < 0 { return }
-    let target = scrollTarget
-    await sleep(30ms)
-    scrollList.scrollTo(0, target, animated: false)
-    await sleep(16ms)
-    if scrollTarget == target { scrollTarget = -1.0 }
+    scrollList.scrollTo(0, scrollTarget, animated: false)
+    scrollTarget = -1.0
   }
 
   /// 在线书：引擎里是一本「流式书」——目录先按章占好位置，读到哪一章才取

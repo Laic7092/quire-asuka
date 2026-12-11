@@ -148,6 +148,7 @@ private final class PageMapping {
     /// and the token that keeps a late decode out of the view.
     private var dataWidth = 0
     private var dataHeight = 0
+    private var dataAsked: Data?
     private var dataWanted = 0
     /// A tap before this time is the long press's own: while it is held, and
     /// for a moment after it lifts. The two recognizers see the same lift, in
@@ -332,6 +333,11 @@ private final class PageMapping {
 
     func setData(_ value: Data) {
         guard !value.isEmpty, dataWidth > 0, dataHeight > 0 else { return }
+        // The same band is offered again whenever the window is rebuilt. Asking
+        // for a decode it already has would keep the whole column in the queue
+        // while the reader scrolls.
+        if value == dataAsked { return }
+        dataAsked = value
         dataWanted += 1
         let token = dataWanted
         let width = dataWidth
@@ -340,7 +346,10 @@ private final class PageMapping {
             let image = loadPage(data: value, width: width, height: height)
             DispatchQueue.main.async {
                 guard let self, self.dataWanted == token else { return }
-                guard let image else { return }
+                guard let image else {
+                    self.dataAsked = nil
+                    return
+                }
                 // A file page and an in-memory page are two ways to the same
                 // view: the later ask wins, and the other mode stops asking.
                 self.shown = ""
@@ -371,6 +380,7 @@ private final class PageMapping {
                 return
             }
             self.shown = value
+            self.dataAsked = nil
             self.image = image
 #if canImport(UIKit)
             (self.picture as? UIImageView)?.image = image
