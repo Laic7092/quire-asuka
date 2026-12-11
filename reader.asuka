@@ -337,9 +337,16 @@ component Reader(book: lib.Book) {
   state columnHeight = 0.0
   state scrollTile = 256.0
   state scrollTopPad = 0.0
-  /// The tile bucket the reader is in: the only thing a scroll event changes
-  /// about what the tree shows.
-  state windowBucket = 0
+  /// The part of the column the view tree holds, in the Scroll's own
+  /// coordinates (page top room included). Inside it a fling changes nothing
+  /// here: the Scroll moves the bands it already has.
+  state windowTop = 0.0
+  state windowBottom = 0.0
+  /// The finger came within a screen of the window's edge: grow it. Bumped
+  /// once per growth, not once per band.
+  state windowGrow = 0
+  /// A growth is in flight; the scroll handler must not ask for another.
+  state windowBusy = false
   /// Bumped when the reader is moved by something other than a finger — a jump,
   /// a bookmark, a saved place, a mode switch.
   state showTick = 0
@@ -350,7 +357,6 @@ component Reader(book: lib.Book) {
   /// An actual scroll position to go to once the Scroll is laid out.
   state scrollTarget = -1.0
   state scrollTick = 0
-  state placeTick = 0
   state lastMode = ""
   state lastTag = ""
   state lastRequest = ""
@@ -638,13 +644,6 @@ component Reader(book: lib.Book) {
     return y
   }
 
-  fn windowBucketOf(y: float) -> int {
-    if scrollTile <= 0 { return 0 }
-    var content = y
-    if content < 0 { content = 0 }
-    return (content / scrollTile).int()
-  }
-
   /// Reopens the session's column at a place. The session mounts the chapters
   /// around it and returns the offset it actually settled on.
   fn resetColumn(chapter: int, y: float) {
@@ -666,12 +665,12 @@ component Reader(book: lib.Book) {
     updateSessionFrame(skipImages: !drawsImages())
     columnHeight = engine.sessionContentHeight(session)
     scrollAt = scrollTopPad + engine.sessionOffset(session)
-    windowBucket = windowBucketOf(contentY())
     scrollTarget = scrollAt
     scrollTick += 1
-    placeTick += 1
     settled = true
-    passTick += 1
+    // The jump drew the place; the pictures get their own pass, as after a
+    // stop, so a chapter with images is complete without a first scroll.
+    if drawsImages() { passTick += 1 }
     hereChapter = windowBase + chapter
     herePercent = percentInChapter(chapter, at)
     shownPercent = percentOf(chapter, at)
@@ -745,8 +744,153 @@ component Reader(book: lib.Book) {
       scrollTarget = native
       scrollTick += 1
     }
-    windowBucket = windowBucketOf(contentY())
+    setWindowBounds()
     if !tiles.isEmpty() { announceReady() }
+    refreshMarks(visibleChapters())
+    refreshFind()
+  }
+
+  /// The window's two ends, from the bands it holds.
+  fn setWindowBounds() {
+    if tiles.isEmpty() {
+      windowTop = 0
+      windowBottom = 0
+      return
+    }
+    var lo = tiles[0].top
+    var hi = tiles[0].top + tiles[0].height
+    for tile in tiles {
+      if tile.top < lo { lo = tile.top }
+      let end = tile.top + tile.height
+      if end > hi { hi = end }
+    }
+    if lo != windowTop { windowTop = lo }
+    if hi != windowBottom { windowBottom = hi }
+  }
+
+  /// Whether the window should grow now: a finger coming within three quarters
+  /// of a screen of its end, or over its beginning (there is no room to draw
+  /// ahead on the way up; the window grows when its top is passed).
+  fn nearWindowEdge(y: float) -> bool {
+    if tiles.isEmpty() { return true }
+    let viewport = contentHeight()
+    if viewport <= 0 { return true }
+    let top = y + scrollTopPad
+    if top < windowTop { return true }
+    return top + viewport > windowBottom - viewport * 0.75
+  }
+
+  /// Draws the bands the window doesn't have yet. The frame is asked for a
+  /// place the finger hasn't reached (`sessionFrameAt`), so the engine paints
+  /// into the session's cache without moving the reader; the bands are copied
+  /// into the window here, in one go, not one per band. A chapter mounted
+  /// above moves every top: the bands already in the tree and the native
+  /// Scroll both move with it.
+  fn growWindow(wanted: float) {
+    if session == none || engineId == none { return }
+    let viewport = contentHeight()
+    if viewport <= 0 { return }
+    let skip = !settled && drawsImages()
+    // Down: a screen and a little past the window's end. Up: a screen above
+    // the reader — the frame reaches a tile into what is already drawn.
+    let up = windowTop > scrollTopPad + 0.5 && wanted + scrollTopPad < windowTop + 1.0
+    var target = wanted + viewport * 1.25
+    if up { target = wanted - viewport }
+    let topBefore = engine.sessionChapterTop(session, spine)
+    let f = engine.sessionFrameAt(session, engineId, target, skip)
+    if f == none { return }
+    let generation = engine.frameGeneration(f)
+    if generation < sessionGen { return }
+    sessionGen = generation
+    let revision = engine.frameRevision(f)
+    let topAfter = engine.sessionChapterTop(session, spine)
+    var shift = 0.0
+    if topBefore >= 0 && topAfter >= 0 { shift = topAfter - topBefore }
+    let keepFrom = wanted + scrollTopPad - viewport * 0.5
+    var next: [ScrollTile] = []
+    for tile in tiles {
+      if tile.revision != revision { continue }
+      var moved = tile
+      moved.top = tile.top + shift
+      if moved.top + moved.height < keepFrom { continue }
+      next.push(moved)
+    }
+    let count = engine.frameTileCount(f)
+    for i in 0..<count {
+      let info = engine.frameTile(f, i)
+      let key = "{info.spine}:{info.y}:{info.pointsHeight}"
+      var known = false
+      for tile in next {
+        if tile.key == key { known = true; break }
+      }
+      if known { continue }
+      var data = bytes()
+      var full = !skip
+      for tile in next {
+        if tile.key != key || tile.revision != revision { continue }
+        if tile.full || skip {
+          data = tile.data
+          full = tile.full
+        }
+        break
+      }
+      if data.isEmpty() {
+        if let fresh = engine.frameTileBytes(f, i) {
+          data = fresh
+          full = !skip
+        }
+      }
+      if data.isEmpty() { continue }
+      next.push(ScrollTile(
+        chapter: int(info.spine), localY: info.y,
+        top: scrollTopPad + info.top, height: info.pointsHeight,
+        key: key, revision: revision, full: full, data: data,
+        pixelWidth: int(info.width), pixelHeight: int(info.height),
+      ))
+    }
+    if !sameTiles(tiles, next) { tiles = next }
+    let height = engine.frameContentHeight(f)
+    if height > columnHeight { columnHeight = height }
+    if shift.abs() > 0.01 {
+      let native = scrollAt + shift
+      scrollAt = native
+      scrollTarget = native
+      scrollTick += 1
+    }
+    setWindowBounds()
+  }
+
+  /// The hand stopped: draw the window at the reader's place once more, this
+  /// time with the pictures. A book without any draws one pass, so it stays.
+  fn refillWindow() {
+    if session == none || engineId == none { return }
+    let wanted = contentY()
+    frameWanted = wanted
+    if !engine.sessionScrollTo(session, engineId, wanted) { return }
+    updateSessionFrame(skipImages: false)
+    setWindowBounds()
+  }
+
+  /// Where the reader is, from the session: the chapter, the chapter's percent
+  /// and the book's, the marks and the found word. Asked after a growth and
+  /// once the hand stops, not once per band.
+  fn syncHere() {
+    if library.mode != "scroll" || !columnReady || columnHeight <= 0 { return }
+    let (chapter, local) = currentPos()
+    if chapter < 0 { return }
+    let atChapter = windowBase + chapter
+    if atChapter != hereChapter { hereChapter = atChapter }
+    let percent = percentInChapter(chapter, local)
+    if (percent - herePercent).abs() > 0.0005 { herePercent = percent }
+    let shown = percentOf(chapter, local)
+    if shown != shownPercent { shownPercent = shown }
+    let count = engine.chapterCount(engineId)
+    if windowed && windowTarget < 0 && !switching && windowBase + count < windowTotal {
+      if contentY() + contentHeight() >= columnHeight - 2 {
+        windowEnd = false
+        requestWindow(windowBase + count)
+      }
+    }
     refreshMarks(visibleChapters())
     refreshFind()
   }
@@ -1444,48 +1588,42 @@ component Reader(book: lib.Book) {
     goToPlace(target.spine, y)
   }
 
-  // The session owns the column. A scroll only asks it for the frame around
-  // the new offset; tiles already on screen keep their bytes by key.
-  task("{windowBucket}:{columnReady}:{scrollTick}:{passTick}:{settled}:{chapterRev}:{frame.width.int()}:{frame.height.int()}") {
-    if library.mode != "scroll" || !columnReady || session == none { return }
+  // The window in the tree moves with the Scroll. The engine is asked again
+  // only when the finger comes near its edge: then the bands ahead are drawn
+  // in one go — into the session's cache and into the window — and the Scroll
+  // keeps moving meanwhile.
+  task("{windowGrow}:{columnReady}:{frame.width.int()}:{frame.height.int()}") {
+    if library.mode != "scroll" || !columnReady || session == none || windowGrow == 0 { return }
     let wanted = contentY()
     frameWanted = wanted
-    if !engine.sessionScrollTo(session, engineId, wanted) { return }
-    updateSessionFrame(skipImages: !settled && drawsImages())
-  }
-
-  /// 手停下来了：同一个窗户安静这么久，就把这一窗缺的图补上。没有图的
-  /// 书两类帧一样，不用再跑一趟。
-  task("{windowBucket}:{columnReady}") {
-    if library.mode != "scroll" || !columnReady || session == none { return }
-    if !drawsImages() { return }
-    await sleep(120ms)
-    settled = true
-    passTick += 1
-  }
-
-  /// 读者在哪一章、章内几分之几、全书几分之几：跟着滚动的每一块跑一次。
-  task("{placeTick}:{columnReady}:{viewedKey}") {
-    if library.mode != "scroll" || !columnReady || columnHeight <= 0 { return }
-    let (chapter, local) = currentPos()
-    if chapter < 0 { return }
-    hereChapter = windowBase + chapter
-    herePercent = percentInChapter(chapter, local)
-    let percent = percentOf(chapter, local)
-    if percent != shownPercent { shownPercent = percent }
-    let count = engine.chapterCount(engineId)
-    if windowed && windowTarget < 0 && !switching && windowBase + count < windowTotal {
-      if contentY() + contentHeight() >= columnHeight - 2 {
-        windowEnd = false
-        requestWindow(windowBase + count)
-      }
+    if engine.sessionScrollTo(session, engineId, wanted) {
+      growWindow(wanted)
+      syncHere()
     }
+    windowBusy = false
   }
 
-  /// A fling crosses tiles. Save once it has been quiet for a moment.
-  task("{placeTick}:{columnReady}") {
-    if library.mode != "scroll" || !columnReady || placeTick == 0 { return }
-    await sleep(250ms)
+  /// 手停下来了：把这一窗的图补上。没有图的书只画一趟，不用再跑。
+  task("{passTick}:{settled}:{columnReady}") {
+    if library.mode != "scroll" || !columnReady || session == none || passTick == 0 { return }
+    if !settled { return }
+    refillWindow()
+  }
+
+  /// 手停下来这件事：每跨一块 `scrollTick` 都变，这一趟就重头数；安静
+  /// 120ms 后补图，再安静一会儿才记位置。滚动本身不在这里做任何事。
+  task("{scrollTick}:{columnReady}:{library.mode}") {
+    if library.mode != "scroll" || !columnReady { return }
+    await sleep(120ms)
+    if library.mode != "scroll" || !columnReady { return }
+    if !settled && drawsImages() {
+      settled = true
+      passTick += 1
+    }
+    await sleep(140ms)
+    if library.mode != "scroll" || !columnReady { return }
+    touch()
+    syncHere()
     saveHere()
   }
 
@@ -1846,22 +1984,16 @@ component Reader(book: lib.Book) {
             // Where the reader is: written every frame, as a var, so a fling
             // rebuilds nothing. A bookmark and the saved place read it.
             scrollAt = y
-            // The native Scroll moves the paper; the app only needs a new
-            // window when the reader crosses a tile. Nothing here asks the
-            // engine anything: its lock belongs to the band being painted,
-            // and waiting for a picture to decode is exactly the hitch this
-            // handler must not have. What the engine knows — the chapter,
-            // the percent — is asked from a task, off this frame.
-            let bucket = windowBucketOf(y - scrollTopPad)
-            if bucket != windowBucket {
-              windowBucket = bucket
-              scrollTick += 1
-              // 手还在动：这趟只画字。停下 120ms 后 `settled` 那一趟补图。
-              if settled { settled = false }
-              // Once a band, not once a frame: a session is measured in
-              // minutes, and this is the first write that rebuilds anything.
-              touch()
-              placeTick += 1
+            // A fling is the Scroll's own: it moves the bands already in the
+            // tree, and this handler asks the engine nothing. The tick is a
+            // task key only — the debounce that finds "the hand stopped" — and
+            // the window grows when the finger nears its edge, once a screen
+            // or so, never once a band.
+            scrollTick += 1
+            if settled { settled = false }
+            if nearWindowEdge(contentY()) && !windowBusy {
+              windowBusy = true
+              windowGrow += 1
             }
           }
           View {

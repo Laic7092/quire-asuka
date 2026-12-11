@@ -1,0 +1,261 @@
+// What one band of continuous scroll costs: a scroll command, a frame, and the
+// pixels the frame brought that the last one didn't have. The reader's own
+// geometry: 390×844 at 2x, 256pt bands, 24pt margins.
+//
+// Run with `asuka test --bench --run scroll:`.
+
+import std/embed
+import platform/fs
+
+import ./engine
+import ./lib
+
+let benchFace = embed.bytes("fonts/NotoSerifSC-Regular.woff")
+let benchMargins = engine.Margins(top: 0, right: 24, bottom: 0, left: 24)
+let benchWidth = 390.0
+let benchHeight = 844.0
+let benchScale = 2.0
+let benchTile = 256.0
+
+/// One band on screen, as the reader keeps it: identity, pixels, place.
+struct Band {
+  key: string
+  revision: int
+  data: bytes
+  top: float
+  height: float
+}
+
+/// The sample book's chapters, taken `times` over. Real Chinese text, and long
+/// enough that a fling crosses chapters.
+fn benchBook(times: int) -> engine.Engine? {
+  let id = engine.newBook("滚动")
+  if id == none { return none }
+  let books = samples()
+  let src = books.find(b => b.title == "散文選") ?? books[0]
+  let _font = engine.registerFontBytes(id, data: benchFace)
+  var n = 0
+  while n < times {
+    for chapter in src.chapters {
+      let text = chapter.paragraphs.joined(separator: "\n")
+      if engine.appendChapter(id, chapter.title, text) < 0 { return id }
+    }
+    n += 1
+  }
+  return id
+}
+
+fn benchSession() -> engine.Session? {
+  let session = engine.newSession(benchWidth, benchHeight, benchMargins, 1.0, 1.6, 0, 0)
+  if session == none { return none }
+  let _scale = engine.sessionSetScale(session, benchScale)
+  let _tile = engine.sessionSetTileHeight(session, benchTile)
+  return session
+}
+
+/// One bucket: the session scrolls, the frame comes back, and the bands the
+/// last frame didn't have are copied out. `updateSessionFrame`, minus the view
+/// tree.
+fn step(session: engine.Session?, id: engine.Engine?, y: float, before: [Band]) -> [Band] {
+  if !engine.sessionScrollTo(session, id, y) { return before }
+  let frame = engine.sessionFrame(session, id, false)
+  if frame == none { return before }
+  let revision = engine.frameRevision(frame)
+  let count = engine.frameTileCount(frame)
+  var next: [Band] = []
+  var i = 0
+  while i < count {
+    let info = engine.frameTile(frame, i)
+    let key = "{info.spine}:{info.y}:{info.pointsHeight}"
+    var data = bytes()
+    for old in before {
+      if old.key == key && old.revision == revision {
+        data = old.data
+        break
+      }
+    }
+    if data.isEmpty() {
+      if let fresh = engine.frameTileBytes(frame, i) { data = fresh }
+    }
+    if !data.isEmpty() {
+      next.push(Band(
+        key: key, revision: revision, data: data,
+        top: info.top, height: info.pointsHeight,
+      ))
+    }
+    i += 1
+  }
+  return next
+}
+
+/// The floor: both places are drawn once, then every timed step finds its bands
+/// in the session's cache. Frame assembly and the key scan, no pixels copied.
+bench "scroll: a band already drawn" {
+  let id = benchBook(1)
+  let session = benchSession()
+  let _ = engine.sessionOpen(session, id, 0, 0)
+  var bands: [Band] = []
+  bands = step(session, id, 0, bands)
+  bands = step(session, id, benchTile * 2, bands)
+  bands = step(session, id, 0, bands)
+  measure {
+    bands = step(session, id, benchTile * 2, bands)
+    bands = step(session, id, 0, bands)
+    keep(bands.count())
+  }
+}
+
+/// A fling: forty bands forward, each with a pixel row the window didn't have.
+/// The one new band is drawn; the rest are copied from the last frame.
+bench "scroll: a fling through the book" {
+  let id = benchBook(4)
+  let session = benchSession()
+  let _ = engine.sessionOpen(session, id, 0, 0)
+  measure {
+    var y = 0.0
+    var bands: [Band] = []
+    var i = 0
+    while i < 40 {
+      bands = step(session, id, y, bands)
+      y += benchTile
+      i += 1
+    }
+    keep(bands.count())
+  }
+}
+
+/// The copy itself: a whole frame's pixels out of the engine, no drawing. This
+/// is the part a zero-copy tile would take away.
+bench "scroll: copying a frame's bands out" {
+  let id = benchBook(1)
+  let session = benchSession()
+  let _ = engine.sessionOpen(session, id, 0, 0)
+  let frame = engine.sessionFrame(session, id, false)
+  let count = engine.frameTileCount(frame)
+  measure {
+    var copied = 0
+    var i = 0
+    while i < count {
+      if let data = engine.frameTileBytes(frame, i) { copied += data.count() }
+      i += 1
+    }
+    keep(copied)
+  }
+}
+
+fn windowBottom(bands: [Band]) -> float {
+  var hi = 0.0
+  for band in bands {
+    let end = band.top + band.height
+    if end > hi { hi = end }
+  }
+  return hi
+}
+
+/// One growth of the reader's window: the frame a screen and a quarter ahead
+/// is drawn by the engine, and the bands beyond the window are copied out.
+/// The reader pays this once per screen and a half, never per band.
+bench "scroll: growing the window ahead" {
+  let id = benchBook(4)
+  let session = benchSession()
+  let _ = engine.sessionOpen(session, id, 0, 0)
+  var window = step(session, id, 0, [])
+  measure {
+    // The book ends: the next sample starts over from the top, so every growth
+    // is drawing bands the cache no longer has.
+    if windowBottom(window) + benchHeight * 2.0 >= engine.sessionContentHeight(session) {
+      window = step(session, id, 0, [])
+    }
+    let wanted = windowBottom(window) - benchHeight
+    let f = engine.sessionFrameAt(session, id, wanted + benchHeight * 1.25, false)
+    if f != none {
+      let revision = engine.frameRevision(f)
+      var next: [Band] = []
+      for band in window {
+        if band.top + band.height >= wanted - benchHeight * 0.5 { next.push(band) }
+      }
+      let count = engine.frameTileCount(f)
+      for i in 0..<count {
+        let info = engine.frameTile(f, i)
+        let key = "{info.spine}:{info.y}:{info.pointsHeight}"
+        var known = false
+        for band in next {
+          if band.key == key { known = true; break }
+        }
+        if known { continue }
+        if let data = engine.frameTileBytes(f, i) {
+          next.push(Band(
+            key: key, revision: revision, data: data,
+            top: info.top, height: info.pointsHeight,
+          ))
+        }
+      }
+      window = next
+      keep(window.count())
+    }
+  }
+}
+
+/// A band inside the window: the scroll handler's whole job. No engine call, no
+/// pixels — the Scroll moves the bands the tree already has.
+bench "scroll: a band inside the window" {
+  let viewport = benchHeight
+  var top = 0.0
+  var bottom = benchHeight * 2.5
+  measure {
+    var y = 0.0
+    var tick = 0
+    var i = 0
+    while i < 64 {
+      tick += 1
+      let near = y + viewport > bottom - viewport * 0.75 || y < top
+      if near {
+        top = y
+        bottom = y + viewport * 2.5
+      }
+      y += benchTile
+      i += 1
+    }
+    keep(tick)
+  }
+}
+
+test "a grown window takes a screen of new bands" {
+  let id = benchBook(4)
+  let session = benchSession()
+  let _ = engine.sessionOpen(session, id, 0, 0)
+  var window = step(session, id, 0, [])
+  var i = 0
+  while i < 6 {
+    let wanted = windowBottom(window) - benchHeight
+    let f = engine.sessionFrameAt(session, id, wanted + benchHeight * 1.25, false)
+    if f == none { break }
+    let revision = engine.frameRevision(f)
+    var next: [Band] = []
+    for band in window {
+      if band.top + band.height >= wanted - benchHeight * 0.5 { next.push(band) }
+    }
+    let before = next.count()
+    let count = engine.frameTileCount(f)
+    for j in 0..<count {
+      let info = engine.frameTile(f, j)
+      let key = "{info.spine}:{info.y}:{info.pointsHeight}"
+      var known = false
+      for band in next {
+        if band.key == key { known = true; break }
+      }
+      if known { continue }
+      if let data = engine.frameTileBytes(f, j) {
+        next.push(Band(
+          key: key, revision: revision, data: data,
+          top: info.top, height: info.pointsHeight,
+        ))
+      }
+    }
+    // A screen's growth brings most of a screen of bands, not one.
+    expect(next.count() - before >= 3)
+    expect(count >= 5)
+    window = next
+    i += 1
+  }
+}

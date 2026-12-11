@@ -225,6 +225,7 @@ extern fn quire_session_chapter_top(session: Session?, spine: UInt32) -> Float32
 extern fn quire_session_chapter_height(session: Session?, spine: UInt32) -> Float32
 extern fn quire_session_last_spine(session: Session?) -> UInt32
 extern fn quire_session_frame(session: Session?, engine: Engine?, skipImages: bool) -> SessionFrame?
+extern fn quire_session_frame_at(session: Session?, engine: Engine?, offset: Float32, skipImages: bool) -> SessionFrame?
 extern fn quire_session_frame_offset(frame: SessionFrame?) -> Float32
 extern fn quire_session_frame_content_height(frame: SessionFrame?) -> Float32
 extern fn quire_session_frame_viewport_height(frame: SessionFrame?) -> Float32
@@ -530,6 +531,14 @@ pub fn sessionLastSpine(session: Session?) -> int {
 pub fn sessionFrame(session: Session?, id: Engine?, skipImages: bool = false) -> SessionFrame? {
   if session == none || !isOpen(id) { return none }
   return quire_session_frame(session, id, skipImages)
+}
+
+/// A frame for a place the finger hasn't reached: the engine draws those bands
+/// into the session's cache without moving the reader. The next frame at that
+/// offset is all cache hits.
+pub fn sessionFrameAt(session: Session?, id: Engine?, offset: float, skipImages: bool = false) -> SessionFrame? {
+  if session == none || !isOpen(id) { return none }
+  return quire_session_frame_at(session, id, offset, skipImages)
 }
 
 pub fn frameOffset(frame: SessionFrame?) -> float = quire_session_frame_offset(frame)

@@ -973,6 +973,11 @@ EbSessionFrame *quire_session_frame(EbSession *session, EbEngine *engine,
     return eb_plain_session_frame(session, engine, skip_images);
 }
 
+EbSessionFrame *quire_session_frame_at(EbSession *session, EbEngine *engine,
+                                        float offset, bool skip_images) {
+    return eb_plain_session_frame_at(session, engine, offset, skip_images);
+}
+
 void quire_session_frame_free(EbSessionFrame *frame) {
     eb_plain_session_frame_free(frame);
 }
