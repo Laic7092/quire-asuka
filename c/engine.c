@@ -850,3 +850,223 @@ const char *quire_cstr(const void *pointer) {
     return pointer != NULL ? (const char *)pointer : "";
 }
 
+
+// ---- 窗口会话 ----
+//
+// The reader no longer keeps the column: the engine's ViewSession mounts the
+// chapters, sums their measured heights and hands back the tiles for the
+// window. Each call passes the engine handle because the session only holds
+// the column/frame state; the book still lives in EbEngine.
+
+typedef struct {
+    uint64_t key;
+    uint32_t spine;
+    uint32_t width;
+    uint32_t height;
+    float y;
+    float top;
+    float points_height;
+    int64_t len;
+} QuireSessionTile;
+
+typedef struct {
+    uint32_t spine;
+    float y;
+} QuireViewPosition;
+
+static void session_options(EbLayoutOptions *options, float width, float height,
+                            float top, float right, float bottom, float left,
+                            float font_scale, float line_scale, float letter_px,
+                            float word_px, uint32_t align, uint32_t rules,
+                            uint32_t profile) {
+    layout_options(options, 0, width, height, top, right, bottom, left,
+                   font_scale, line_scale, letter_px, word_px, align, rules,
+                   profile);
+}
+
+EbSession *quire_session_new(float width, float height, float top, float right,
+                             float bottom, float left, float font_scale,
+                             float line_scale, float letter_px, float word_px,
+                             uint32_t align, uint32_t rules, uint32_t profile) {
+    EbLayoutOptions options;
+    session_options(&options, width, height, top, right, bottom, left,
+                    font_scale, line_scale, letter_px, word_px, align, rules,
+                    profile);
+    return eb_plain_session_new(&options);
+}
+
+void quire_session_free(EbSession *session) {
+    eb_plain_session_free(session);
+}
+
+int32_t quire_session_open(EbSession *session, EbEngine *engine, uint32_t spine,
+                           float y) {
+    EbViewPos pos;
+    pos.spine = spine;
+    pos.y = y;
+    return eb_plain_session_open(session, engine, pos);
+}
+
+int32_t quire_session_scroll_to(EbSession *session, EbEngine *engine,
+                                float offset) {
+    return eb_plain_session_scroll_to(session, engine, offset);
+}
+
+int32_t quire_session_scroll_by(EbSession *session, EbEngine *engine, float dy) {
+    return eb_plain_session_scroll_by(session, engine, dy);
+}
+
+int32_t quire_session_set_view(EbSession *session, EbEngine *engine, float width,
+                               float height, float top, float right, float bottom,
+                               float left, float font_scale, float line_scale,
+                               float letter_px, float word_px, uint32_t align,
+                               uint32_t rules, uint32_t profile) {
+    EbLayoutOptions options;
+    session_options(&options, width, height, top, right, bottom, left,
+                    font_scale, line_scale, letter_px, word_px, align, rules,
+                    profile);
+    return eb_plain_session_set_view(session, engine, &options);
+}
+
+int32_t quire_session_set_theme(EbSession *session, uint32_t ink, uint32_t paper,
+                                bool bold) {
+    return eb_plain_session_set_theme(session, ink, paper, bold);
+}
+
+int32_t quire_session_set_scale(EbSession *session, float scale) {
+    return eb_plain_session_set_scale(session, scale);
+}
+
+int32_t quire_session_set_tile_height(EbSession *session, float height) {
+    return eb_plain_session_set_tile_height(session, height);
+}
+
+int32_t quire_session_set_cache_limit(EbSession *session, int64_t bytes) {
+    if (bytes < 0) {
+        return -1;
+    }
+    return eb_plain_session_set_cache_limit(session, (size_t)bytes);
+}
+
+QuireViewPosition quire_session_position(EbSession *session) {
+    QuireViewPosition out = {UINT32_MAX, 0.0f};
+    EbViewPos pos = eb_plain_session_position(session);
+    out.spine = pos.spine;
+    out.y = pos.y;
+    return out;
+}
+
+float quire_session_offset(EbSession *session) {
+    return eb_plain_session_offset(session);
+}
+
+float quire_session_content_height(EbSession *session) {
+    return eb_plain_session_content_height(session);
+}
+
+float quire_session_viewport_height(EbSession *session) {
+    return eb_plain_session_viewport_height(session);
+}
+
+EbSessionFrame *quire_session_frame(EbSession *session, EbEngine *engine,
+                                    bool skip_images) {
+    return eb_plain_session_frame(session, engine, skip_images);
+}
+
+void quire_session_frame_free(EbSessionFrame *frame) {
+    eb_plain_session_frame_free(frame);
+}
+
+float quire_session_frame_offset(EbSessionFrame *frame) {
+    return frame != NULL ? frame->offset : 0.0f;
+}
+
+float quire_session_frame_content_height(EbSessionFrame *frame) {
+    return frame != NULL ? frame->content_height : 0.0f;
+}
+
+float quire_session_frame_viewport_height(EbSessionFrame *frame) {
+    return frame != NULL ? frame->viewport_height : 0.0f;
+}
+
+uint64_t quire_session_frame_generation(EbSessionFrame *frame) {
+    return frame != NULL ? frame->generation : 0;
+}
+
+uint64_t quire_session_frame_revision(EbSessionFrame *frame) {
+    return frame != NULL ? frame->revision : 0;
+}
+
+uint32_t quire_session_frame_tile_count(EbSessionFrame *frame) {
+    return frame != NULL ? frame->tile_count : 0;
+}
+
+QuireSessionTile quire_session_tile(EbSessionFrame *frame, uint32_t index) {
+    QuireSessionTile out = {0, 0, 0, 0, 0, 0, 0, 0};
+    if (frame == NULL || index >= frame->tile_count || frame->tiles == NULL) {
+        return out;
+    }
+    const EbSessionTile *tile = &frame->tiles[index];
+    out.key = tile->key;
+    out.spine = tile->spine;
+    out.width = tile->width;
+    out.height = tile->height;
+    out.y = tile->y;
+    out.top = tile->top;
+    out.points_height = tile->points_height;
+    out.len = (int64_t)tile->len;
+    return out;
+}
+
+// Copies one tile's pixels into an Asuka `bytes` buffer. The buffer is the
+// caller's; this only writes, never allocates.
+int32_t quire_session_tile_copy(EbSessionFrame *frame, uint32_t index,
+                                uint8_t *dest, size_t capacity) {
+    if (frame == NULL || index >= frame->tile_count || frame->tiles == NULL ||
+        dest == NULL) {
+        return -1;
+    }
+    const EbSessionTile *tile = &frame->tiles[index];
+    if (tile->len > capacity || tile->rgba == NULL) {
+        return -2;
+    }
+    memcpy(dest, tile->rgba, tile->len);
+    return 0;
+}
+
+float quire_session_chapter_top(EbSession *session, uint32_t spine) {
+    return eb_plain_session_chapter_top(session, spine);
+}
+
+float quire_session_chapter_height(EbSession *session, uint32_t spine) {
+    return eb_plain_session_chapter_height(session, spine);
+}
+
+uint32_t quire_session_last_spine(EbSession *session) {
+    return eb_plain_session_last_spine(session);
+}
+
+int32_t quire_session_content_changed(EbSession *session, EbEngine *engine) {
+    return eb_plain_session_content_changed(session, engine);
+}
+
+int32_t quire_view_page_into(EbEngine *engine, uint32_t spine, uint32_t page,
+                             float scale, uint32_t ink, uint32_t paper,
+                             bool bold, uint8_t *dest, size_t capacity) {
+    uint32_t width = 0, height = 0;
+    return eb_plain_view_page_into(engine, spine, page, scale, ink, paper, bold,
+                                   dest, capacity, &width, &height);
+}
+
+typedef struct {
+    int32_t ok;
+    uint32_t width;
+    uint32_t height;
+} QuirePagePixels;
+
+QuirePagePixels quire_view_page_size(EbEngine *engine, uint32_t spine,
+                                     uint32_t page, float scale) {
+    EbPagePixels p = eb_plain_view_page_size(engine, spine, page, scale);
+    QuirePagePixels out = {p.ok, p.width, p.height};
+    return out;
+}

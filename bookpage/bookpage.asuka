@@ -20,6 +20,13 @@ pub struct Highlight {
 
 /// A page bitmap, drawn to fill its view.
 pub platform component BookPage(path: string) {
+  /// The size of `data`, in device pixels.
+  prop dataWidth: int = 0
+  prop dataHeight: int = 0
+  /// Raw RGBA pixels, when the page comes from the engine's session instead
+  /// of a file. One pixel is one device pixel; `dataWidth` × `dataHeight`
+  /// must match `data.count() / 4`.
+  prop data: bytes = bytes()
   /// The highlights over the page, in the order they were given. The
   /// layer is never the target of a touch.
   prop highlights: [Highlight] = []

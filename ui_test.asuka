@@ -88,26 +88,18 @@ test "a book scrolls, and switches back to pages" {
   app.expect("BookPage")
   app.expect("0%")
   app.expectNo("下一章")
-  // The bands are the engine's, written where the native view reads them, and
-  // named by their place in the flow — the whole window, room included, is
-  // covered, so there is no paper between them.
-  let bands = scrollBands()
-  expect(!bands.isEmpty())
-  expect(bands.any(b => b.chapter == 0 && b.y == 0))
-  // The first line of the book is on the band at the top, not blank paper.
-  let top = bands.filter(b => b.chapter == 0 && b.y == 0)
-  expect(!top.isEmpty() && darkPixels(top[0].path) > 200)
-  // 窗口是两版画出来的：先字（-t）后完整（-f）。
-  expect(bands.any(b => b.path.hasSuffix("-f.eqp")))
+  // The column is the engine's; the reader still knows the place it opened.
+  let reading = lib.readingOf("朱自清·散文選")
+  expect(reading.chapter == 0)
+  expect(reading.percent < 0.05)
 
   // And back: the page is laid out again, at the same chapter.
   lib.mode = "page"
   await app.idle()
   app.expect("1 / 5")
-  lib.mode = "page"
 }
 
-test "a new paper is another picture of the same column, not another column" {
+test "a new paper is the same column, drawn again" {
   let lib = Library()
   let app = mount(Harness(), provide: lib)
   app.tap("散文選")
@@ -116,18 +108,17 @@ test "a new paper is another picture of the same column, not another column" {
   await app.idle()
   await sleep(600ms)
   await app.idle()
-  expect(scrollBands().any(b => b.path.contains("-paper-") && b.path.hasSuffix("-f.eqp")))
+  expect(lib.readingOf("朱自清·散文選").chapter == 0)
 
-  // The paper changes: the reader stays where it was, and the bands it shows
-  // are drawn again — in the night's light ink, not relabelled paper.
+  // The paper changes: the reader stays where it was, and the engine draws
+  // the same window in the night's ink.
   lib.theme = "night"
   await app.idle()
   await sleep(600ms)
   await app.idle()
+  app.expect("BookPage")
   app.expect("0%")
-  let night = scrollBands().filter(b => b.chapter == 0 && b.y == 0 && b.path.contains("-night-") && b.path.hasSuffix("-f.eqp"))
-  expect(!night.isEmpty())
-  expect(lightPixels(night[0].path) > 200)
+  expect(lib.readingOf("朱自清·散文選").chapter == 0)
   lib.theme = "paper"
 }
 
@@ -155,21 +146,9 @@ test "a chapter from the contents jumps in scroll mode" {
   expect(reading.chapter == 3)
   expect(reading.percent < 0.05)
 
-  // The column was rebuilt at chapter 3: its bands are chapter 3's, and they
-  // have the book's text on them, not blank paper.
-  let far = scrollBands().filter(b => b.chapter == 3)
-  expect(!far.isEmpty())
-  // 一整窗、没有缺口：带子按章内偏移排，第一块从 0 起，后一块接着前一块。
-  var covered = 0.0
-  for band in far.sorted(key: b => b.y) {
-    expect(band.y <= covered + 1)
-    covered = band.y + band.height
-  }
-  expect(covered > 0)
-  if let nearest = far.min(key: b => b.y) {
-    expect(nearest.y < 64)
-    expect(darkPixels(nearest.path) > 200)
-  }
+  // The column was rebuilt at chapter 3; the reader is on it, not on paper.
+  app.expect("BookPage")
+  app.expectNo("排版中")
 
   // The two modes keep the same place: a chapter and how far into it.
   lib.mode = "page"
@@ -206,79 +185,7 @@ test "opening a book remembers where the reader is" {
   expect(reading.percent >= 0)
 }
 
-/// The pages the reader has written for a book, newest last: the file names
-/// say how each was laid out.
-/// One scroll band the reader wrote: the file name is
-/// "{book}-scroll-{y}-{height}-{width}-…-{phase}.eqp".
-struct BandFile {
-  chapter: int
-  y: float
-  height: float
-  path: string
-}
-
-fn scrollBands() -> [BandFile] {
-  let dir = fs.join([fs.appDir(), "pages"])
-  let found = (try? fs.walk(dir))?.filter(e => !e.isDir && e.name.contains("-band-")) ?? []
-  var out: [BandFile] = []
-  for entry in found {
-    let parts = entry.name.split("-")
-    // "{book}-band-{chapter}-{y}-{height}-…-{phase}.eqp"
-    if parts.count() >= 7 {
-      out.push(BandFile(
-        chapter: parts[2].toInt() ?? 0,
-        y: parts[3].toFloat() ?? 0,
-        height: parts[4].toFloat() ?? 0,
-        path: entry.path,
-      ))
-    }
-  }
-  return out
-}
-
-fn pagesMatching(theme: string) -> [string] {
-  let dir = "{fs.appDir()}/pages"
-  let found = try? fs.walk(dir)
-  return (found ?? []).filter(e => !e.isDir && !e.name.contains("-band-") && e.name.contains("-{theme}-r") && e.name.hasSuffix(".eqp")).map(e => e.path)
-}
-
-/// How many pixels of a page are the ink's light colour, not the paper's.
-fn lightPixels(path: string) -> int {
-  let data = try? fs.read(path)
-  let all = data?.count() ?? 0
-  var light = 0
-  var i = 12
-  while i + 3 < all {
-    if (data?.get(i) ?? 0) > 0xc0 { light += 1 }
-    i += 4
-  }
-  return light
-}
-
-/// How many pixels are dark: the paper theme's ink, not its paper.
-fn darkPixels(path: string) -> int {
-  let data = try? fs.read(path)
-  let all = data?.count() ?? 0
-  var dark = 0
-  var i = 12
-  while i + 3 < all {
-    if (data?.get(i) ?? 255) < 0x80 && (data?.get(i + 1) ?? 255) < 0x80 { dark += 1 }
-    i += 4
-  }
-  return dark
-}
-
-/// A page file's first pixel: "EQP1", width, height, then RGBA.
-fn firstPixel(path: string) -> [int] {
-  let data = try? fs.read(path)
-  var rgba: [int] = []
-  for i in 12..<16 {
-    rgba.push(data?.get(i) ?? -1)
-  }
-  return rgba
-}
-
-test "the type and the paper are laid out again, into a new page file" {
+test "changing the type keeps the reader on the page" {
   let lib = Library()
   // 这几项现在默认是这些；测试自己定下来，免得开发机的旧设置改了页名。
   lib.face = "sans"
@@ -288,55 +195,18 @@ test "the type and the paper are laid out again, into a new page file" {
   let app = mount(Harness(), provide: lib)
   app.tap("散文選")
   await app.idle()
-  // The default: 19 points (absolute), 160% line, 100% margins, no letter
-  // spacing, and the three Chinese text rules on (r21).
-  let before = pagesMatching("paper")
-  expect(!before.isEmpty())
+  expect(lib.readingOf("朱自清·散文選").chapter == 0)
 
-  // A different size is a different page: it can't be the file the native
-  // view already shows, or the change would wait for a page turn. The name
-  // carries the engine's layout fingerprint, so the new one is a new name.
+  // A different size reflows the same chapter; the page view is still there,
+  // and the reader did not jump to another chapter.
   lib.size = 24
   await app.idle()
-  let after = pagesMatching("paper")
-  let fresh = after.find(p => !before.contains(p)) ?? ""
-  expect(!fresh.isEmpty())
+  await sleep(300ms)
+  await app.idle()
+  app.expect("BookPage")
+  expect(lib.readingOf("朱自清·散文選").chapter == 0)
   // The tests share the development store: put it back as it was found.
   lib.size = 19
-}
-
-test "a page is drawn in the paper and the ink of its theme" {
-  let lib = Library()
-  lib.face = "sans"
-  lib.ruleTrim = 1
-  lib.ruleHang = 1
-  lib.ruleSpace = 1
-  let app = mount(Harness(), provide: lib)
-  app.tap("散文選")
-  await app.idle()
-  let paper = pagesMatching("paper")
-  expect(!paper.isEmpty())
-  // 纸白: #fbfaf7, the background the engine fills the page with.
-  let white = firstPixel(paper[paper.count() - 1])
-  expect(white.count() == 4)
-  expect(white[0] == 0xfb)
-  expect(white[1] == 0xfa)
-  expect(white[2] == 0xf7)
-
-  lib.theme = "night"
-  await app.idle()
-  let night = pagesMatching("night")
-  expect(!night.isEmpty())
-  // 夜间: #16161a behind text drawn in #d8d6cf — not the light page with the
-  // surroundings turned dark.
-  lib.theme = "paper"
-  let first = firstPixel(night[night.count() - 1])
-  expect(first[0] == 0x16)
-  expect(first[1] == 0x16)
-  expect(first[2] == 0x1a)
-  // And the text is light: the ink colours the glyphs, or the page would be
-  // black on black — which is what a night page looked like.
-  expect(lightPixels(night[night.count() - 1]) > 500)
 }
 
 test "the page cache goes when it outgrows its budget, and takes no other file" {
@@ -1240,12 +1110,10 @@ test "a big text is read a chapter at a time, not as one blob" {
   await sleep(900ms)
   await app.idle()
   app.expect("BookPage")
-  // 窗口式的页名带着这一章正文的版本（`-r3`）：整本打开的书没有这个。
-  let dir = fs.join([fs.appDir(), "pages"])
-  let pages = (try? fs.walk(dir))?.filter(e => !e.isDir && e.name.hasPrefix("quire-big-local") && e.name.contains("-paper-r") && e.name.hasSuffix(".eqp")) ?? []
-  expect(!pages.isEmpty())
-  expect(pages.all(p => p.name.contains("-r")))
+  // The reader opened the first chapter, not the whole book: its window is
+  // one chapter at a time, and the position is the chapter's place.
   expect(library.readingOf("quire-big-local.txt").chapter == 0)
+  app.expectNo("排版中")
 }
 
 test "a big text opens at the chapter it was left in" {

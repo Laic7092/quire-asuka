@@ -1,40 +1,46 @@
 # 滚动列：现在的实现
 
-状态：**已实施。** 早期那份「方向记录」里的路线 A 落地了，这一页只记现在
-守的不变量，以及为什么这些 bug 不会再来。
+状态：**已实施。** 列在引擎里（`ViewSession`），应用只留滚动位置、手势和壳。
 
 ## 一条模型
 
-阅读页只有一个引擎会话（`engine.beginView`）：位置是 `(spine, y)`，章 +
-章内坐标。分页和滚动不是两种排版：
+阅读只有一个窗口会话（`engine.Session`）：位置是 `(spine, y)`，章 + 章内
+坐标。分页和滚动不是两种排版：
 
-- **页**：引擎在章内流上切好的页（`view_page_count` / `view_page_info` /
-  `view_page_raw`）。页顶就是 `EbPageInfo.start`。
-- **滚动列**：宿主把**量过的**章按顺序摞起来。每章挂上来时先 `view_chapter`
-  量高，章顶此后不动。
+- **页**：引擎在章内流上切好的页（`view_page_count` / `view_page_info`）。
+  页的像素由 `viewPageData` 直接写进 `bytes`，不落盘。
+- **滚动列**：会话挂载读者附近的章、实测高度、把章摞成列。应用不再持有
+  `mounted` / `chapterTop` / `resetColumn` 那一套表。
 
 两种模式问的是同一套 `view_hit` / `view_link_at` / `view_selection`；选区和
 高亮的矩形都是章内流坐标（页减页顶，带子减带子起点）。
 
-## 不变量
+## 谁做什么
 
-1. **挂载期间，章顶和章高都是终值。** 名字 = 章 + 章内偏移 + 高；量了别的
-   章不会给这一块改名。所以「同名不同内容」不可能发生。
-2. **扩列只发生在视口外。** 往下加章，内容长在视口下方；往上加章，同一帧
-   把 `scrollAt` 加上新章高（`mountPrev`），屏幕上的字不动。
-3. **跳转到远处就重开一列。** 目录、书签、搜索命中落在未挂载的章时，列从
-   那一章重新开始（`resetColumn`），不需要把中间所有章都排一遍；往回读时
-   一章一章往上补。
-4. **`on scroll` 不问引擎。** 每帧只写 `scrollAt`、换窗口；章号/百分比由
-   task 算（宿主的章表 + `view_progress`）。画带子的锁不在这一帧里等。
-5. **带子先字后图。** `renderBand(skipImages)` 几毫秒上屏，停下后再画完整
-   版换在同一块位置；完整版落盘后文字版删掉。
+| | 引擎（`ebook-reader`） | 应用（`reader.asuka`） |
+|---|---|---|
+| 列 | 挂哪些章、章顶、章高、总高 | 只拿 `frame.content_height` |
+| 位置 | `(spine, y)`、扩列时的偏移校正 | 写 `scrollAt`、把 `frame.offset` 设回 Scroll |
+| 像素 | 帧缓存、瓦片、主题/字号/正文失效 | 按 `tile.top` 摆 `BookPage` |
+| 文件 | 只保留高度索引和图片 | 不再有页/带子文件、`.part`、清理 |
+
+## 应用侧现在守的
+
+1. **`on scroll` 不问引擎。** 只写 `scrollAt`；跨过一块（`windowBucket`）才
+   让 task 去要新帧。引擎锁不在手指这一帧里等。
+2. **帧是快照。** `frame.generation` 只增；晚到的旧帧不能盖回新帧。
+3. **瓦片按 `key` 复用。** 同一块像素不重复从 C 拷进 Asuka；换主题/字号/
+   视口/正文时 `key` 变，旧像素自然作废。
+4. **向上扩列时以 `frame.offset` 为准。** 会话加了一章，偏移会变大；应用把
+   它设回 Scroll，屏幕上的字不动。
+5. **先字后图。** 手在动时要 `skip_images` 帧；停下 120ms 再要完整帧。两块
+   在会话缓存里分开，互不覆盖。
 
 ## 坐标
 
-`scrollAt` 是滚动列的 y（content coordinates）。列的内容是
-`scrollTopPad + columnHeight + pageMargins.bottom`，所以最大偏移是
-`columnHeight - contentHeight`：页顶留白在内容的第一段，滚到最上面才看得见，
-打开时正文落在留白下面。
+`scrollAt` 是原生 Scroll 的 y。列的内容是
+`scrollTopPad + columnHeight + pageMargins.bottom`；`contentY()` 是
+`scrollAt - scrollTopPad`，交给会话。会话的 `frame.offset` 是列坐标，应用
+再加回 `scrollTopPad` 设给 Scroll。
 
 页内坐标 = 章内 y − 页顶；带子内坐标 = 章内 y − 带子起点。没有第三套。

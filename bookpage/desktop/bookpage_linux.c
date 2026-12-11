@@ -21,6 +21,8 @@ typedef struct {
 	GtkWidget *marks_picture;
 	/// The page bitmap's size in device pixels, and pixels to a point.
 	uint32_t width, height;
+	/// An in-memory page's size, while its pixels arrive through Asuka.
+	uint32_t data_width, data_height;
 	double scale;
 	/// The app's highlights, in the order it gave them.
 	bookpage_list_Highlight marks;
@@ -89,6 +91,36 @@ static void paint_marks(view *v) {
 	if (!texture) return;
 	G(gtk_picture_set_paintable)((GtkPicture *)v->marks_picture, (GdkPaintable *)texture);
 	G(g_object_unref)(texture);
+}
+
+static void set_data_width(bookpage_BookPage *self, int64_t value) {
+	view *v = (view *)self;
+	v->data_width = value > 0 && value <= 16384 ? (uint32_t)value : 0;
+}
+
+static void set_data_height(bookpage_BookPage *self, int64_t value) {
+	view *v = (view *)self;
+	v->data_height = value > 0 && value <= 16384 ? (uint32_t)value : 0;
+}
+
+/// Raw RGBA8 from the session: the same texture the file path makes, without
+/// a header and without a file. `g_bytes_new` copies, so the Asuka value can go
+/// away as soon as this returns.
+static void set_data(bookpage_BookPage *self, asuka_bytes value) {
+	view *v = (view *)self;
+	if (!value.data || v->data_width == 0 || v->data_height == 0) return;
+	gsize size = (gsize)v->data_width * v->data_height * 4;
+	if (value.len < size) return;
+	GBytes *bytes = G(g_bytes_new)(value.data, size);
+	GdkTexture *texture =
+		G(gdk_memory_texture_new)((int)v->data_width, (int)v->data_height, GDK_MEMORY_R8G8B8A8, bytes, (gsize)v->data_width * 4);
+	G(g_bytes_unref)(bytes);
+	if (!texture) return;
+	G(gtk_picture_set_paintable)((GtkPicture *)v->picture, (GdkPaintable *)texture);
+	G(g_object_unref)(texture);
+	v->width = v->data_width;
+	v->height = v->data_height;
+	paint_marks(v);
 }
 
 // The page's pixels, as a texture; the file's header says how big it is.
@@ -220,6 +252,9 @@ static void destroy(bookpage_BookPage *self) {
 static const bookpage_BookPage_vtable vtable = {
 	.destroy = destroy,
 	.set_path = set_path,
+	.set_data = set_data,
+	.set_dataWidth = set_data_width,
+	.set_dataHeight = set_data_height,
 	.set_highlights = set_highlights,
 	.set_selecting = set_selecting,
 	.set_scale = set_scale,

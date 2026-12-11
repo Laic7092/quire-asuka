@@ -149,6 +149,43 @@ test "a page can be rendered by chapter and index, not by the last layout" {
   try? fs.remove(file)
 }
 
+test "a page is drawn from its theme, without a file" {
+  let id = openSample()
+  let _count = openView(id)
+  let at = engine.pagePixels(id, 0, 0, 1.0)
+  expect(at.ok == 1 && at.width > 0 && at.height > 0)
+  let width = int(at.width)
+  let height = int(at.height)
+
+  let paper = lib.paletteFor("paper")
+  let page = engine.viewPageData(
+    id, 0, 0, 1.0,
+    lib.rgbaOf(paper.ink), lib.rgbaOf(paper.paper), false, width, height,
+  )
+  if page == none { expect(false); return }
+  let px = page ?? bytes()
+  expect(px.count() == width * height * 4)
+  // 纸白 #fbfaf7, one RGBA pixel at a time.
+  expect(px[0] == 0xfb && px[1] == 0xfa && px[2] == 0xf7 && px[3] == 0xff)
+
+  let night = lib.paletteFor("night")
+  let dark = engine.viewPageData(
+    id, 0, 0, 1.0,
+    lib.rgbaOf(night.ink), lib.rgbaOf(night.paper), false, width, height,
+  )
+  if dark == none { expect(false); return }
+  let dpx = dark ?? bytes()
+  expect(dpx[0] == 0x16 && dpx[1] == 0x16 && dpx[2] == 0x1a)
+  // 夜间文字是浅色，不是黑底黑字。
+  var light = 0
+  var i = 0
+  while i + 3 < dpx.count() {
+    if dpx[i] > 0xc0 { light += 1 }
+    i += 4
+  }
+  expect(light > 500)
+}
+
 test "a selection's rectangles are chapter coordinates" {
   let id = openSample()
   let _count = openView(id)

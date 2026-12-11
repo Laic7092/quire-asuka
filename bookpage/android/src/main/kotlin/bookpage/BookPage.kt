@@ -40,6 +40,10 @@ private class PageView(context: Context, private val events: BookPageEvents) : V
     private var shown = ""
     private var requested = ""
     private var wanted = 0
+    /// An in-memory page: its pixel size. The data itself arrives as a
+    /// ByteArray, so one pixel is one device pixel.
+    private var dataWidth = 0
+    private var dataHeight = 0
 
     // One decode at a time, in the order they were asked for: the reader asks
     // nearest-first, and a fling must not put every core on bands nobody sees.
@@ -60,6 +64,36 @@ private class PageView(context: Context, private val events: BookPageEvents) : V
     private var blockedUntil = 0L
     private var endedAt = 0L
     private var pendingHold: Runnable? = null
+
+    fun setDataWidth(value: Long) {
+        dataWidth = value.toInt()
+    }
+
+    fun setDataHeight(value: Long) {
+        dataHeight = value.toInt()
+    }
+
+    fun setData(value: ByteArray) {
+        val width = dataWidth
+        val height = dataHeight
+        if (value.isEmpty() || width <= 0 || height <= 0) return
+        if (value.size < width * height * 4) return
+        wanted += 1
+        val token = wanted
+        loader.execute {
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(value))
+            main.post {
+                if (wanted != token) return@post
+                // A file page and an in-memory page are two ways to the same
+                // view: the later ask wins.
+                shown = ""
+                requested = ""
+                page = bitmap
+                invalidate()
+            }
+        }
+    }
 
     fun setPath(value: String) {
         if (value.isEmpty() || value == shown || value == requested) return
@@ -264,6 +298,18 @@ private class AndroidBookPage(events: BookPageEvents) : BookPage {
 
     override fun setPath(value: String) {
         page.setPath(value)
+    }
+
+    override fun setDataWidth(value: Long) {
+        page.setDataWidth(value)
+    }
+
+    override fun setDataHeight(value: Long) {
+        page.setDataHeight(value)
+    }
+
+    override fun setData(value: ByteArray) {
+        page.setData(value)
     }
 
     override fun setHighlights(value: List<Highlight>) {

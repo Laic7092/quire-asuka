@@ -21,6 +21,16 @@ pub extern type Engine with release quire_engine_free
 /// A selection's snapshot. Freed when the last value holding it is gone.
 pub extern type Selection with release quire_selection_free
 
+/// A reading window: the mounted column and its tile cache. Freed when the
+/// last value holding it is gone.
+pub extern type Session with release quire_session_free
+
+/// One frame of a session. Its pixels live until the frame is released.
+pub extern type SessionFrame with release quire_session_frame_free
+
+extern fn quire_session_free(session: Session)
+extern fn quire_session_frame_free(frame: SessionFrame)
+
 extern fn quire_engine_free(engine: Engine)
 extern fn quire_selection_free(selection: Selection)
 extern fn quire_view_begin(
@@ -168,6 +178,61 @@ extern struct Locator {
 /// the chapter a call names. There is no book-flow coordinate here: the host
 /// stacks the chapters it shows into its own column.
 extern fn quire_view_chapter(engine: Engine?, spine: UInt32) -> Float32
+
+/// A session frame's tile: identity, column placement, and pixel size.
+extern struct SessionTile {
+  key: UInt64
+  spine: UInt32
+  width: UInt32
+  height: UInt32
+  y: Float32
+  top: Float32
+  pointsHeight: Float32
+  len: Int64
+}
+
+/// A session position: chapter + distance into it.
+extern struct ViewPosition {
+  spine: UInt32
+  y: Float32
+}
+
+extern fn quire_session_new(
+  width: Float32, height: Float32,
+  top: Float32, right: Float32, bottom: Float32, left: Float32,
+  fontScale: Float32, lineScale: Float32, letterPx: Float32, wordPx: Float32,
+  align: UInt32, rules: UInt32, profile: UInt32,
+) -> Session?
+extern fn quire_session_open(session: Session?, engine: Engine?, spine: UInt32, y: Float32) -> Int32
+extern fn quire_session_scroll_to(session: Session?, engine: Engine?, offset: Float32) -> Int32
+extern fn quire_session_scroll_by(session: Session?, engine: Engine?, dy: Float32) -> Int32
+extern fn quire_session_content_changed(session: Session?, engine: Engine?) -> Int32
+extern fn quire_session_set_view(
+  session: Session?, engine: Engine?, width: Float32, height: Float32,
+  top: Float32, right: Float32, bottom: Float32, left: Float32,
+  fontScale: Float32, lineScale: Float32, letterPx: Float32, wordPx: Float32,
+  align: UInt32, rules: UInt32, profile: UInt32,
+) -> Int32
+extern fn quire_session_set_theme(session: Session?, ink: UInt32, paper: UInt32, bold: bool) -> Int32
+extern fn quire_session_set_scale(session: Session?, scale: Float32) -> Int32
+extern fn quire_session_set_tile_height(session: Session?, height: Float32) -> Int32
+extern fn quire_session_set_cache_limit(session: Session?, bytes: Int64) -> Int32
+extern fn quire_session_position(session: Session?) -> ViewPosition
+extern fn quire_session_offset(session: Session?) -> Float32
+extern fn quire_session_content_height(session: Session?) -> Float32
+extern fn quire_session_viewport_height(session: Session?) -> Float32
+extern fn quire_session_chapter_top(session: Session?, spine: UInt32) -> Float32
+extern fn quire_session_chapter_height(session: Session?, spine: UInt32) -> Float32
+extern fn quire_session_last_spine(session: Session?) -> UInt32
+extern fn quire_session_frame(session: Session?, engine: Engine?, skipImages: bool) -> SessionFrame?
+extern fn quire_session_frame_offset(frame: SessionFrame?) -> Float32
+extern fn quire_session_frame_content_height(frame: SessionFrame?) -> Float32
+extern fn quire_session_frame_viewport_height(frame: SessionFrame?) -> Float32
+extern fn quire_session_frame_generation(frame: SessionFrame?) -> UInt64
+extern fn quire_session_frame_revision(frame: SessionFrame?) -> UInt64
+extern fn quire_session_frame_tile_count(frame: SessionFrame?) -> UInt32
+extern fn quire_session_tile(frame: SessionFrame?, index: UInt32) -> SessionTile
+extern fn quire_session_tile_copy(frame: SessionFrame?, index: UInt32, dest: bytes) -> Int32
 /// A band drawn through a lease (`c/engine.c`): the integer `spawn` can carry,
 /// and the release that goes with it.
 extern fn quire_engine_lease(engine: Engine?) -> UInt64
@@ -209,9 +274,22 @@ extern fn quire_view_select_locator(
   engine: Engine?, a: CString, b: CString,
 ) -> Selection?
 extern fn quire_view_page_info(engine: Engine?, spine: UInt32, page: UInt32) -> PageInfo
+
+/// A page's pixel size at a scale, including the viewport's insets.
+extern struct PagePixels {
+  ok: Int32
+  width: UInt32
+  height: UInt32
+}
+
+extern fn quire_view_page_size(engine: Engine?, spine: UInt32, page: UInt32, scale: Float32) -> PagePixels
 extern fn quire_view_page_raw(
   engine: Engine?, spine: UInt32, page: UInt32, scale: Float32,
   ink: UInt32, paper: UInt32, bold: bool, path: CString,
+) -> Int32
+extern fn quire_view_page_into(
+  engine: Engine?, spine: UInt32, page: UInt32, scale: Float32,
+  ink: UInt32, paper: UInt32, bold: bool, dest: bytes,
 ) -> Int32
 /// A selection whose rectangles are chapter-flow coordinates (`page` is 0).
 extern fn quire_view_selection(
@@ -369,6 +447,107 @@ pub fn beginView(id: Engine?, width: float, height: float, margins: Margins, fon
     fontScale, lineScale, letter, word, u32(clamping: align),
     u32(clamping: rules), u32(clamping: profile),
   ))
+}
+
+/// A reading window. `beginView` is no longer needed when a session is used:
+/// the session owns the viewport and the column.
+pub fn newSession(
+  width: float, height: float, margins: Margins,
+  fontScale: float, lineScale: float, letter: float, word: float,
+  align: int = 0, rules: int = 0, profile: int = 0,
+) -> Session? {
+  return quire_session_new(
+    width, height, margins.top, margins.right, margins.bottom, margins.left,
+    fontScale, lineScale, letter, word, u32(clamping: align),
+    u32(clamping: rules), u32(clamping: profile),
+  )
+}
+
+pub fn sessionOpen(session: Session?, id: Engine?, spine: int, y: float) -> bool {
+  if session == none || !isOpen(id) { return false }
+  return quire_session_open(session, id, u32(clamping: spine), y) == 0
+}
+
+pub fn sessionScrollTo(session: Session?, id: Engine?, offset: float) -> bool {
+  if session == none || !isOpen(id) { return false }
+  return quire_session_scroll_to(session, id, offset) == 0
+}
+
+pub fn sessionScrollBy(session: Session?, id: Engine?, dy: float) -> bool {
+  if session == none || !isOpen(id) { return false }
+  return quire_session_scroll_by(session, id, dy) == 0
+}
+
+pub fn sessionContentChanged(session: Session?, id: Engine?) -> bool {
+  if session == none || !isOpen(id) { return false }
+  return quire_session_content_changed(session, id) == 0
+}
+
+pub fn sessionSetView(
+  session: Session?, id: Engine?, width: float, height: float, margins: Margins,
+  fontScale: float, lineScale: float, letter: float, word: float,
+  align: int = 0, rules: int = 0, profile: int = 0,
+) -> bool {
+  if session == none || !isOpen(id) { return false }
+  return quire_session_set_view(
+    session, id, width, height,
+    margins.top, margins.right, margins.bottom, margins.left,
+    fontScale, lineScale, letter, word, u32(clamping: align),
+    u32(clamping: rules), u32(clamping: profile),
+  ) == 0
+}
+
+pub fn sessionSetTheme(session: Session?, ink: u32, paper: u32, bold: bool) -> bool {
+  if session == none { return false }
+  return quire_session_set_theme(session, ink, paper, bold) == 0
+}
+
+pub fn sessionSetScale(session: Session?, scale: float) -> bool {
+  if session == none { return false }
+  return quire_session_set_scale(session, scale) == 0
+}
+
+pub fn sessionSetTileHeight(session: Session?, height: float) -> bool {
+  if session == none { return false }
+  return quire_session_set_tile_height(session, height) == 0
+}
+
+pub fn sessionPosition(session: Session?) -> ViewPosition {
+  if session == none { return ViewPosition(spine: 0xFFFFFFFF, y: 0) }
+  return quire_session_position(session)
+}
+
+pub fn sessionOffset(session: Session?) -> float = if session == none { 0 } else { quire_session_offset(session) }
+pub fn sessionContentHeight(session: Session?) -> float = if session == none { 0 } else { quire_session_content_height(session) }
+pub fn sessionViewportHeight(session: Session?) -> float = if session == none { 0 } else { quire_session_viewport_height(session) }
+pub fn sessionChapterTop(session: Session?, spine: int) -> float = quire_session_chapter_top(session, u32(clamping: spine))
+pub fn sessionChapterHeight(session: Session?, spine: int) -> float = quire_session_chapter_height(session, u32(clamping: spine))
+pub fn sessionLastSpine(session: Session?) -> int {
+  let last = quire_session_last_spine(session)
+  return if last == 0xFFFFFFFF { -1 } else { int(last) }
+}
+
+pub fn sessionFrame(session: Session?, id: Engine?, skipImages: bool = false) -> SessionFrame? {
+  if session == none || !isOpen(id) { return none }
+  return quire_session_frame(session, id, skipImages)
+}
+
+pub fn frameOffset(frame: SessionFrame?) -> float = quire_session_frame_offset(frame)
+pub fn frameContentHeight(frame: SessionFrame?) -> float = quire_session_frame_content_height(frame)
+pub fn frameViewportHeight(frame: SessionFrame?) -> float = quire_session_frame_viewport_height(frame)
+pub fn frameGeneration(frame: SessionFrame?) -> int = int(quire_session_frame_generation(frame))
+pub fn frameRevision(frame: SessionFrame?) -> int = int(quire_session_frame_revision(frame))
+pub fn frameTileCount(frame: SessionFrame?) -> int = int(quire_session_frame_tile_count(frame))
+pub fn frameTile(frame: SessionFrame?, index: int) -> SessionTile = quire_session_tile(frame, u32(clamping: index))
+
+/// Copies a tile's pixels into a fresh `bytes` value. The frame must still be
+/// alive; the reader keeps the returned value beside the tile it belongs to.
+pub fn frameTileBytes(frame: SessionFrame?, index: int) -> bytes? {
+  let info = frameTile(frame, index)
+  if info.len <= 0 { return none }
+  var out = bytes(Seq(repeating: u8(0), count: int(info.len)).toArray())
+  if quire_session_tile_copy(frame, u32(clamping: index), out) != 0 { return none }
+  return out
 }
 
 /// One chapter's measured content height; -1 when there is no such chapter
@@ -555,6 +734,28 @@ pub fn viewPageInfo(id: Engine?, spine: int, page: int) -> PageInfo {
 
 /// Rasterizes one page of a chapter into `path`, at `scale` device pixels per
 /// point.
+/// One page of the unified view as raw RGBA8, one pixel to one device pixel.
+/// `width` and `height` are the page's pixel size, from `PageInfo` × scale.
+pub fn pagePixels(id: Engine?, spine: int, page: int, scale: float) -> PagePixels {
+  return quire_view_page_size(id, u32(clamping: spine), u32(clamping: page), scale)
+}
+
+pub fn viewPageData(
+  id: Engine?, spine: int, page: int, scale: float,
+  ink: u32, paper: u32, bold: bool, width: int, height: int,
+) -> bytes? {
+  if !isOpen(id) || width <= 0 || height <= 0 { return none }
+  let size = width * height * 4
+  if size <= 0 { return none }
+  var out = bytes(Seq(repeating: u8(0), count: size).toArray())
+  if quire_view_page_into(
+    id, u32(clamping: spine), u32(clamping: page), scale, ink, paper, bold, out,
+  ) != 0 {
+    return none
+  }
+  return out
+}
+
 pub fn viewRenderPage(id: Engine?, spine: int, page: int, scale: float, ink: u32, paper: u32, bold: bool, path: string) -> bool {
   if !isOpen(id) || spine < 0 { return false }
   return quire_view_page_raw(id, u32(clamping: spine), u32(clamping: page), scale, ink, paper, bold, path) == 0

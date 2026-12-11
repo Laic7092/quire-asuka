@@ -193,14 +193,6 @@ fn dropPagesFromAnotherEngine() {
   try? fs.writeText(marker, text: current)
 }
 
-/// One mounted chapter of the scroll column: where it starts in the column,
-/// and its measured height. A chapter's top never moves once mounted.
-struct Mounted {
-  spine: int
-  top: float
-  height: float
-}
-
 /// One visible band of the column. It belongs to one chapter, so its name is
 /// stable for as long as that chapter is mounted — a measured neighbour never
 /// renames it.
@@ -212,10 +204,12 @@ struct ScrollTile {
   /// Where it sits in the Scroll, page top room included.
   top: float
   height: float
-  /// "chapter:y:height" — the place, and the name of the file.
+  /// The engine's stable pixel identity for this band.
   key: string
-  /// The picture to show: the band's text version, or its full one.
-  path: string
+  /// Raw RGBA pixels, one pixel to one device pixel.
+  data: bytes = bytes()
+  pixelWidth: int = 0
+  pixelHeight: int = 0
 }
 
 /// A rectangle in a chapter's content coordinates: a kept note's highlight, a
@@ -240,6 +234,16 @@ component Reader(book: lib.Book) {
   event ready
 
   state engineId: engine.Engine? = none
+  /// The engine's window: mounted column, scroll position and tile cache.
+  /// The reader keeps the gesture, the chrome and the page mode; the column
+  /// is the session's.
+  state session: engine.Session? = none
+  /// The newest frame applied; a late task must not put an older one back.
+  state sessionGen = 0
+  /// The column offset the current frame was asked for. A frame for exactly
+  /// this offset must not pull the Scroll back to where the finger was when
+  /// the task started.
+  state frameWanted = -1.0
   /// The reader's place: a chapter and a distance into its content. Every
   /// movement — a page turn, a table of contents row, a bookmark, a link — ends
   /// here, and both the page and the scroll column are windows onto it.
@@ -253,7 +257,9 @@ component Reader(book: lib.Book) {
   /// `pageStart` are its index and its top in `spine`.
   state page = 0
   state pages = 1
-  state pagePath = ""
+  state pageData: bytes = bytes()
+  state pagePixelW = 0
+  state pagePixelH = 0
   state pageStart = 0.0
   state pageHeight = 0.0
   /// A chapter picture being looked at: an image file, and its own pixels.
@@ -314,10 +320,8 @@ component Reader(book: lib.Book) {
   /// session, and nothing else lays a chapter out again.
   state viewedKey = ""
   state columnReady = false
-  /// The column the reader owns: the chapters it has mounted, in order, with
-  /// measured heights. A chapter's top never moves once mounted, so a band's
-  /// name never points at different text.
-  state mounted: [Mounted] = []
+  /// The session's mounted window height. The chapter tops and heights come
+  /// from the session, not from a table here.
   state columnHeight = 0.0
   state scrollTile = 256.0
   state scrollTopPad = 0.0
@@ -339,8 +343,6 @@ component Reader(book: lib.Book) {
   state lastTag = ""
   state lastRequest = ""
   state passTick = 0
-  /// The text version the mounted heights were measured from.
-  state mountedRev = -1
   /// Where the reader is: the chapter (book number) and how far into it. In
   /// page mode it is the page's top; in scroll mode, the top line on screen.
   state hereChapter = 0
@@ -429,6 +431,7 @@ component Reader(book: lib.Book) {
     screen.setBars(style: .auto, hideStatus: false, hideNavigation: false)
     saveHere()
     flushSession()
+    session = none
     engineId = none
   }
 
@@ -476,14 +479,13 @@ component Reader(book: lib.Book) {
   }
 
   /// The paper and the window a picture was drawn from. The text version is
-  /// per chapter (`pageTag` / `bandTag`): one chapter's body arriving must not
+  /// per chapter (`bandTag`): one chapter's body arriving must not
   /// rename every other chapter's picture.
   fn fileTag() -> string {
     let win = if windowBase > 0 { "-w{windowBase}" } else { "" }
     return "{layoutTag()}{win}-{library.theme}"
   }
 
-  fn pageTag() -> string = "{fileTag()}-r{engine.chapterRev(engineId, spine)}"
   fn bandTag(chapter: int) -> string = "{fileTag()}-r{engine.chapterRev(engineId, chapter)}"
 
   /// What the session should be laid out as. It cannot use the fingerprint:
@@ -499,9 +501,20 @@ component Reader(book: lib.Book) {
     let align = library.align
     let profile = library.profile
     let face = faceKey(library.face, library.fontFile)
-    // The text version is not here: a chapter whose body arrives is measured
-    // again in place (`syncMounted`), it does not rebuild the session.
+    // The text version is not here: a chapter whose body arrives is replaced
+    // in the session (`replace_chapter`), not by rebuilding the window.
     return "s{size}-l{line}-m{margin}-k{letter}-w{word}-a{align}-r{rules}-p{profile}-f{face}:{frame.width.int()}x{contentHeight().int()}:{windowBase}"
+  }
+
+  /// Theme, scale and band height can change without a new view. The session
+  /// takes them as cheap setters; a changed one drops only its pixel cache.
+  fn syncSessionStyle() {
+    if session == none { return }
+    let _tile = engine.sessionSetTileHeight(session, scrollTile)
+    let _scale = engine.sessionSetScale(session, scale)
+    let _theme = engine.sessionSetTheme(
+      session, lib.rgbaOf(palette.ink), lib.rgbaOf(palette.paper), false,
+    )
   }
 
   /// Opens the session, or resets it when the viewport, the type or the text
@@ -512,8 +525,13 @@ component Reader(book: lib.Book) {
       return
     }
     let key = viewKey()
-    if columnReady && viewedKey == key { return }
+    if columnReady && viewedKey == key {
+      syncSessionStyle()
+      return
+    }
     columnReady = false
+    // Keep `beginView` for the index round-trip: the session's first frame
+    // begins the same view again, and `view_begin` keeps measured heights.
     let count = engine.beginView(
       engineId, frame.width, frame.height, pageMargins,
       fontScaleFor(engineId, library.size), library.line,
@@ -521,15 +539,26 @@ component Reader(book: lib.Book) {
       align: library.align, rules: library.textRules(), profile: library.profile,
     )
     viewedKey = key
-    mounted = []
-    columnHeight = 0
     tiles = []
+    sessionGen = 0
+    columnHeight = 0
     scrollTile = scrollTileHeight()
     scrollTopPad = pageMargins.top
     if count < 0 {
       error = "排版失败：{engine.lastError()}"
       return
     }
+    session = engine.newSession(
+      frame.width, frame.height, pageMargins,
+      fontScaleFor(engineId, library.size), library.line,
+      library.letter * library.size, library.word * library.size,
+      align: library.align, rules: library.textRules(), profile: library.profile,
+    )
+    if session == none {
+      error = "会话创建失败：{engine.lastError()}"
+      return
+    }
+    syncSessionStyle()
     if !windowed { let _restored = engine.readViewIndex(engineId, indexPath()) }
     columnReady = true
   }
@@ -555,120 +584,21 @@ component Reader(book: lib.Book) {
 
   fn chapterHeight(chapter: int) -> float = engine.viewChapter(engineId, chapter)
 
-  /// A chapter's text changed under the column (an online book's body arrived,
-  /// or a window was replaced). Re-measure the mounted chapters and put the
-  /// reader back on the same text: heights below the place grow or shrink, the
-  /// place itself does not move.
-  fn syncMounted() {
-    if mounted.isEmpty() || mountedRev == chapterRev { return }
-    let (chapter, local) = chapterAtContent(contentY())
-    var top = 0.0
-    var next: [Mounted] = []
-    for m in mounted {
-      var h = chapterHeight(m.spine)
-      if h <= 0 { h = m.height }
-      next.push(Mounted(spine: m.spine, top: top, height: h))
-      top += h + 0.0
-    }
-    mounted = next
-    columnHeight = top
-    mountedRev = chapterRev
-    if chapter >= 0 {
-      let t = chapterTop(chapter)
-      if t >= 0 {
-        scrollAt = t + local
-        scrollTarget = scrollAt
-        scrollTick += 1
-      }
-    }
+  /// The place at the viewport top, from the session. -1 when it has none.
+  fn currentPos() -> (int, float) {
+    if session == none { return (-1, 0) }
+    let p = engine.sessionPosition(session)
+    if p.spine == 0xFFFFFFFF { return (-1, 0) }
+    return (int(p.spine), p.y)
   }
 
-  fn mountNext() -> bool {
-    if let last = mounted.last() {
-      let next = last.spine + 1
-      if next >= engine.chapterCount(engineId) { return false }
-      let h = chapterHeight(next)
-      if h <= 0 { return false }
-      mounted = mounted + [Mounted(spine: next, top: last.top + last.height, height: h)]
-      columnHeight = columnHeight + h
-      return true
-    }
-    return false
-  }
-
-  fn mountPrev() -> bool {
-    if let first = mounted.first() {
-      if first.spine <= 0 { return false }
-      let h = chapterHeight(first.spine - 1)
-      if h <= 0 { return false }
-      var next: [Mounted] = [Mounted(spine: first.spine - 1, top: 0, height: h)]
-      for m in mounted {
-        next.push(Mounted(spine: m.spine, top: m.top + h, height: m.height))
-      }
-      mounted = next
-      columnHeight = columnHeight + h
-      scrollAt = scrollAt + h
-      scrollTarget = scrollAt
-      scrollTick += 1
-      return true
-    }
-    return false
-  }
-
-  /// Keeps enough chapters mounted around the reader: the visible screen plus a
-  /// band of room either side. Appending grows the column below the reader;
-  /// prepending grows it above, and the same frame moves the offset by the new
-  /// height, so the text under the finger does not move.
-  fn ensureColumn() {
-    if mounted.isEmpty() { return }
-    var guard = 0
-    while guard < 512 {
-      if let first = mounted.first() {
-        if contentY() - first.top >= contentHeight() { break }
-      } else {
-        break
-      }
-      if !mountPrev() { break }
-      guard += 1
-    }
-    guard = 0
-    while guard < 512 {
-      let last = mounted.last()
-      if last == none { break }
-      if last!.top + last!.height >= contentY() + contentHeight() + scrollTile { break }
-      if !mountNext() { break }
-      guard += 1
-    }
-  }
-
-  fn chapterTop(chapter: int) -> float {
-    for m in mounted {
-      if m.spine == chapter { return m.top }
-    }
-    return -1
-  }
-
-  fn mountedHeight(chapter: int) -> float {
-    for m in mounted {
-      if m.spine == chapter { return m.height }
-    }
-    return 0
-  }
-
-  fn chapterAtContent(y: float) -> (int, float) {
-    for m in mounted {
-      if y >= m.top && y < m.top + m.height { return (m.spine, y - m.top) }
-    }
-    if let last = mounted.last() {
-      return (last.spine, last.height)
-    }
-    return (-1, 0)
-  }
+  fn chapterTop(chapter: int) -> float = engine.sessionChapterTop(session, chapter)
+  fn mountedHeight(chapter: int) -> float = engine.sessionChapterHeight(session, chapter)
 
   fn contentY() -> float {
-    // `scrollAt` is already the column's own y; the page's top room lives in
-    // the content's first `scrollTopPad` points.
-    var y = scrollAt
+    // `scrollAt` is the native Scroll's y; the column starts after the page's
+    // top room.
+    var y = scrollAt - scrollTopPad
     if y < 0 { y = 0 }
     if y > columnHeight { y = columnHeight }
     return y
@@ -681,25 +611,28 @@ component Reader(book: lib.Book) {
     return (content / scrollTile).int()
   }
 
+  /// Reopens the session's column at a place. The session mounts the chapters
+  /// around it and returns the offset it actually settled on.
   fn resetColumn(chapter: int, y: float) {
+    if session == none { return }
     let h = chapterHeight(chapter)
     if h <= 0 { return }
     var at = y
     if at < 0 { at = 0 }
     if at > h - 0.5 { at = h - 0.5 }
-    mounted = [Mounted(spine: chapter, top: 0, height: h)]
-    columnHeight = h
-    mountedRev = chapterRev
-    tiles = []
-    var guard = 0
-    while columnHeight < at + contentHeight() + scrollTile && guard < 4096 {
-      if !mountNext() { break }
-      guard += 1
+    if !engine.sessionOpen(session, engineId, chapter, at) { return }
+    let p = engine.sessionPosition(session)
+    if p.spine != 0xFFFFFFFF {
+      spine = int(p.spine)
+      placeY = p.y
+      at = p.y
     }
-    let max = if columnHeight > contentHeight() { columnHeight - contentHeight() } else { 0.0 }
-    if at > max { at = max }
-    scrollAt = at
-    windowBucket = windowBucketOf(scrollAt)
+    tiles = []
+    frameWanted = engine.sessionOffset(session)
+    updateSessionFrame(skipImages: true)
+    columnHeight = engine.sessionContentHeight(session)
+    scrollAt = scrollTopPad + engine.sessionOffset(session)
+    windowBucket = windowBucketOf(contentY())
     scrollTarget = scrollAt
     scrollTick += 1
     placeTick += 1
@@ -711,6 +644,57 @@ component Reader(book: lib.Book) {
     refreshMarks(visibleChapters())
     refreshFind()
     announceReady()
+  }
+
+  /// Takes the session's current frame. Tiles already on screen keep their
+  /// bytes by `key`; only new pixels are copied out of the frame. The copy is
+  /// what lets the frame (and the engine lock) go before the view draws.
+  fn updateSessionFrame(skipImages: bool) {
+    if session == none || engineId == none { return }
+    let f = engine.sessionFrame(session, engineId, skipImages)
+    if f == none { return }
+    let generation = engine.frameGeneration(f)
+    if generation < sessionGen { return }
+    sessionGen = generation
+    let count = engine.frameTileCount(f)
+    var next: [ScrollTile] = []
+    for i in 0..<count {
+      let info = engine.frameTile(f, i)
+      let key = "{info.key}"
+      var data = bytes()
+      for old in tiles {
+        if old.key == key { data = old.data; break }
+      }
+      if data.isEmpty() {
+        if let fresh = engine.frameTileBytes(f, i) { data = fresh }
+      }
+      if data.isEmpty() { continue }
+      next.push(ScrollTile(
+        chapter: int(info.spine), localY: info.y,
+        top: scrollTopPad + info.top, height: info.pointsHeight,
+        key: key, data: data,
+        pixelWidth: int(info.width), pixelHeight: int(info.height),
+      ))
+    }
+    if count > 0 || next.isEmpty() { tiles = next }
+    columnHeight = engine.frameContentHeight(f)
+    // The session may have settled somewhere other than the offset asked for:
+    // it mounted a chapter above (the column grew, so every place below moved
+    // down by that height) or it clamped at the end. Only then is the native
+    // Scroll moved. A frame for the offset the finger asked for is left alone:
+    // the finger has moved on while the task ran, and writing its old offset
+    // back would pull the Scroll a notch backwards at every band.
+    let got = engine.frameOffset(f)
+    if frameWanted >= 0 && (got - frameWanted).abs() > 0.01 {
+      let native = scrollTopPad + got
+      scrollAt = native
+      scrollTarget = native
+      scrollTick += 1
+    }
+    windowBucket = windowBucketOf(contentY())
+    if !tiles.isEmpty() { announceReady() }
+    refreshMarks(visibleChapters())
+    refreshFind()
   }
 
   /// 章内 0…1，只用于显示：排版/字号一变它就变，位置本身存 locator。
@@ -776,8 +760,8 @@ component Reader(book: lib.Book) {
     let viewedBefore = viewedKey
     var keptChapter = spine
     var keptY = placeY
-    if hadColumn && library.mode == "scroll" && !mounted.isEmpty() {
-      let (chapter, local) = chapterAtContent(contentY())
+    if hadColumn && library.mode == "scroll" && session != none && columnHeight > 0 {
+      let (chapter, local) = currentPos()
       if chapter >= 0 {
         keptChapter = chapter
         keptY = local
@@ -798,8 +782,8 @@ component Reader(book: lib.Book) {
     // top line is the page's place; going to the column, `spine`/`placeY`
     // already are.
     if library.mode != lastMode {
-      if library.mode == "page" && lastMode == "scroll" && !mounted.isEmpty() {
-        let (chapter, local) = chapterAtContent(contentY())
+      if library.mode == "page" && lastMode == "scroll" && session != none && columnHeight > 0 {
+        let (chapter, local) = currentPos()
         if chapter >= 0 {
           spine = chapter
           placeY = local
@@ -818,7 +802,7 @@ component Reader(book: lib.Book) {
       let request = "{spine}:{placeY.int()}:{showTick}:{viewKey()}:{library.mode}"
       if columnReady && lastRequest == request { return }
       resetColumn(spine, placeY)
-      if !mounted.isEmpty() { lastRequest = request }
+      if session != none && columnHeight > 0 { lastRequest = request }
     } else {
       showPage()
     }
@@ -839,17 +823,21 @@ component Reader(book: lib.Book) {
     pageStart = info.start
     placeY = pageStart
     pageHeight = info.height
-    let path = fs.join([
-      pagesDir(),
-      "{book.id}-{spine}-{page}-{frame.width.int()}x{contentHeight().int()}-{pageTag()}.eqp",
-    ])
-    let ok = engine.viewRenderPage(
+    let pixelsAt = engine.pagePixels(engineId, spine, page, scale)
+    if pixelsAt.ok == 0 { return }
+    let width = int(pixelsAt.width)
+    let height = int(pixelsAt.height)
+    let pixels = engine.viewPageData(
       engineId, spine, page, scale,
-      lib.rgbaOf(palette.ink), lib.rgbaOf(palette.paper), false, path,
+      lib.rgbaOf(palette.ink), lib.rgbaOf(palette.paper), false, width, height,
     )
-    if !ok { return }
+    if pixels == none { return }
     clearSelection()
-    pagePath = path
+    if let pixels = pixels {
+      pageData = pixels
+      pagePixelW = width
+      pagePixelH = height
+    }
     hereChapter = windowBase + spine
     herePercent = percentInChapter(spine, pageStart)
     library.save(book.id, hereChapter, herePercent, locator: placeLocator())
@@ -876,8 +864,8 @@ component Reader(book: lib.Book) {
 
   /// The chapter whose pictures the contents sheet lists.
   fn imageChapterNow() -> int {
-    if library.mode == "scroll" && !mounted.isEmpty() {
-      let (chapter, _local) = chapterAtContent(contentY())
+    if library.mode == "scroll" && session != none && columnHeight > 0 {
+      let (chapter, _local) = currentPos()
       if chapter >= 0 { return chapter }
     }
     return spine
@@ -921,8 +909,8 @@ component Reader(book: lib.Book) {
   fn saveHere() {
     if !engine.isOpen(engineId) { return }
     if library.mode == "scroll" {
-      if !columnReady || columnHeight <= 0 || mounted.isEmpty() { return }
-      let (chapter, local) = chapterAtContent(contentY())
+      if !columnReady || columnHeight <= 0 || session == none { return }
+      let (chapter, local) = currentPos()
       if chapter < 0 { return }
       let h = mountedHeight(chapter)
       library.save(book.id, windowBase + chapter, if h > 0 { local / h } else { 0 }, locator: locatorAt(chapter, local))
@@ -937,7 +925,7 @@ component Reader(book: lib.Book) {
   fn toggleBookmark() {
     touch()
     if library.mode == "scroll" {
-      let (chapter, local) = chapterAtContent(contentY())
+      let (chapter, local) = currentPos()
       if chapter >= 0 {
         let percent = percentInChapter(chapter, local)
         if library.toggleBookmark(book.id, chapter: windowBase + chapter, percent: percent, locator: locatorAt(chapter, local)) {
@@ -1402,21 +1390,20 @@ component Reader(book: lib.Book) {
     goToPlace(target.spine, y)
   }
 
-  // The scroll column: the chapters mounted around the reader, drawn as bands.
-  task("{windowBucket}:{columnReady}:{columnHeight.int()}:{scrollTile.int()}:{frame.width.int()}:{frame.height.int()}:{fileTag()}:{passTick}:{chapterRev}") {
-    if library.mode != "scroll" || !columnReady || columnHeight <= 0 { return }
-    if windowBucket % 64 == 0 {
-      let keep = tiles.filter(t => !t.path.isEmpty()).map(t => t.path)
-      await spawn { prunePages(pagesBudget, keep: keep) }
-    }
-    syncMounted()
-    ensureColumn()
-    await showScrollWindow()
+  // The session owns the column. A scroll only asks it for the frame around
+  // the new offset; tiles already on screen keep their bytes by key.
+  task("{windowBucket}:{columnReady}:{scrollTick}:{passTick}:{settled}:{chapterRev}:{frame.width.int()}:{frame.height.int()}") {
+    if library.mode != "scroll" || !columnReady || session == none { return }
+    let wanted = contentY()
+    frameWanted = wanted
+    if !engine.sessionScrollTo(session, engineId, wanted) { return }
+    updateSessionFrame(skipImages: !settled)
+    if settled { updateSessionFrame(skipImages: false) }
   }
 
   /// 手停下来了：同一个窗户安静这么久，就把这一窗缺的图补上。
-  task("{windowBucket}:{columnReady}:{fileTag()}") {
-    if library.mode != "scroll" || !columnReady || columnHeight <= 0 { return }
+  task("{windowBucket}:{columnReady}") {
+    if library.mode != "scroll" || !columnReady || session == none { return }
     await sleep(120ms)
     settled = true
     passTick += 1
@@ -1425,7 +1412,7 @@ component Reader(book: lib.Book) {
   /// 读者在哪一章、章内几分之几、全书几分之几：跟着滚动的每一块跑一次。
   task("{placeTick}:{columnReady}:{viewedKey}") {
     if library.mode != "scroll" || !columnReady || columnHeight <= 0 { return }
-    let (chapter, local) = chapterAtContent(contentY())
+    let (chapter, local) = currentPos()
     if chapter < 0 { return }
     hereChapter = windowBase + chapter
     herePercent = percentInChapter(chapter, local)
@@ -1464,143 +1451,6 @@ component Reader(book: lib.Book) {
     scrollList.scrollTo(0, target, animated: false)
     await sleep(16ms)
     if scrollTarget == target { scrollTarget = -1.0 }
-  }
-
-  /// One window of the column: the bands on screen and the room beside them,
-  /// each drawn without its pictures first and completed when the hand stops.
-  async fn showScrollWindow() {
-    let content = contentY()
-    let id = engineId
-    let bookId = book.id
-    let right = pageMargins.right
-    let left = pageMargins.left
-    let scaleNow = scale
-    let ink = lib.rgbaOf(palette.ink)
-    let paper = lib.rgbaOf(palette.paper)
-    let tag = fileTag()
-    let viewHeight = contentHeight()
-    let still = settled
-    let tileNow = scrollTile
-
-    fn fileOf(chapter: int, at: float, tall: float, phase: string) -> string {
-      return fs.join([
-        pagesDir(),
-        "{bookId}-band-{chapter}-{at.int()}-{tall.int()}-{frame.width.int()}-v{viewHeight.int()}-l{left.int()}r{right.int()}-{(scaleNow * 10).int()}-{tag}-r{engine.chapterRev(id, chapter)}{phase}.eqp",
-      ])
-    }
-
-    // A band already on screen keeps the file it was drawn to. Its name
-    // carries every input that can change the picture, so a path that still
-    // matches is still this band; only one the column has not seen asks the
-    // file system.
-    var known: [string: string] = [:]
-    for t in tiles {
-      if !t.path.isEmpty() { known[t.key] = t.path }
-    }
-
-    var next: [ScrollTile] = []
-    if !mounted.isEmpty() {
-      let lo = if content - tileNow > 0 { content - tileNow } else { 0.0 }
-      let hi = content + viewHeight + tileNow
-      for m in mounted {
-        let from = if lo > m.top { lo - m.top } else { 0.0 }
-        let to = if hi < m.top + m.height { hi - m.top } else { m.height }
-        if to <= from { continue }
-        var start = (from / tileNow).floor() * tileNow
-        while start < to {
-          var h = tileNow
-          if start + h > m.height { h = m.height - start }
-          if h <= 0.0 { break }
-          let key = "{m.spine}:{start.int()}:{h.int()}"
-          let full = fileOf(m.spine, start, h, "-f")
-          let text = fileOf(m.spine, start, h, "-t")
-          var path = ""
-          if let old = known.get(key) {
-            if old == full || old == text { path = old }
-          }
-          if path.isEmpty() {
-            if fs.exists(full) {
-              path = full
-            } else if fs.exists(text) {
-              path = text
-            }
-          }
-          next.push(ScrollTile(
-            chapter: m.spine, localY: start, top: scrollTopPad + m.top + start,
-            height: h, key: key, path: path,
-          ))
-          start += tileNow
-        }
-      }
-    }
-
-    var changed = next.count() != tiles.count()
-    if !changed {
-      for i in 0..<next.count() {
-        if next[i].key != tiles[i].key || next[i].path != tiles[i].path {
-          changed = true
-          break
-        }
-      }
-    }
-    if changed { tiles = next }
-    if next.any(t => !t.path.isEmpty()) { announceReady() }
-
-    var order: [int] = []
-    for i in 0..<next.count() { order.push(i) }
-    order = order.sorted(key: i => (next[i].top - scrollTopPad - scrollAt).abs())
-
-    for i in order {
-      if !next[i].path.isEmpty() { continue }
-      let tile = next[i]
-      let text = fileOf(tile.chapter, tile.localY, tile.height, "-t")
-      engine.cancelBand(id)
-      let rc = await engine.renderBand(
-        id: id, spine: tile.chapter, y: tile.localY, height: tile.height, scale: scaleNow,
-        ink: ink, paper: paper, bold: false, skipImages: true, path: text,
-      )
-      if tag != fileTag() { return }
-      if rc != 0 { continue }
-      next[i] = ScrollTile(chapter: tile.chapter, localY: tile.localY, top: tile.top, height: tile.height, key: tile.key, path: text)
-      known[tile.key] = text
-      tiles = next
-      announceReady()
-    }
-
-    if still {
-      for i in order {
-        let tile = next[i]
-        let full = fileOf(tile.chapter, tile.localY, tile.height, "-f")
-        if fs.exists(full) {
-          // A full version from a pass that was cut short: adopt it, and drop
-          // the text version it replaces.
-          if tile.path != full {
-            let text = fileOf(tile.chapter, tile.localY, tile.height, "-t")
-            if fs.exists(text) { try? fs.remove(text) }
-            next[i] = ScrollTile(chapter: tile.chapter, localY: tile.localY, top: tile.top, height: tile.height, key: tile.key, path: full)
-            known[tile.key] = full
-            tiles = next
-            announceReady()
-          }
-          continue
-        }
-        engine.cancelBand(id)
-        let rc = await engine.renderBand(
-          id: id, spine: tile.chapter, y: tile.localY, height: tile.height, scale: scaleNow,
-          ink: ink, paper: paper, bold: false, skipImages: false, path: full,
-        )
-        if tag != fileTag() { return }
-        if rc != 0 { continue }
-        let text = fileOf(tile.chapter, tile.localY, tile.height, "-t")
-        if fs.exists(text) { try? fs.remove(text) }
-        next[i] = ScrollTile(chapter: tile.chapter, localY: tile.localY, top: tile.top, height: tile.height, key: tile.key, path: full)
-        known[tile.key] = full
-        tiles = next
-        announceReady()
-      }
-    }
-    refreshMarks(visibleChapters())
-    refreshFind()
   }
 
   /// 在线书：引擎里是一本「流式书」——目录先按章占好位置，读到哪一章才取
@@ -1652,7 +1502,6 @@ component Reader(book: lib.Book) {
     windowBase = base
     columnReady = false
     viewedKey = ""
-    mounted = []
     tiles = []
     if !findHits.isEmpty() && base != findBase { clearFindHits() }
     loadedChapters = []
@@ -1691,7 +1540,10 @@ component Reader(book: lib.Book) {
     let body = lib.chapterBody(text ?? "", at: at)
     let filled = if online { lib.withChapterHeading(body, title: chapterTitleOf(at)) } else { body }
     let ok = engine.replaceChapter(engineId, spine: local, title: chapterTitleOf(at), text: filled)
-    if ok && redraw { chapterRev += 1 }
+    if ok && redraw {
+      chapterRev += 1
+      let _reopened = engine.sessionContentChanged(session, engineId)
+    }
     return ok
   }
 
@@ -1784,7 +1636,6 @@ component Reader(book: lib.Book) {
     retryWindow = -1
     viewedKey = ""
     columnReady = false
-    mounted = []
     tiles = []
     showTick += 1
     show()
@@ -1855,7 +1706,6 @@ component Reader(book: lib.Book) {
     openLocator = saved.locator
     columnReady = false
     viewedKey = ""
-    mounted = []
     tiles = []
     try await spawn { try fs.mkdirAll(pagesDir()) }
     await spawn { prunePages(pagesBudget) }
@@ -1922,7 +1772,7 @@ component Reader(book: lib.Book) {
           align: .center
           Text("排版中…") { color: palette.muted }
         }
-      } else if mounted.isEmpty() {
+      } else if session == none || columnHeight <= 0 {
         Column {
           grow: 1
           justify: .center
@@ -1948,9 +1798,10 @@ component Reader(book: lib.Book) {
             // and waiting for a picture to decode is exactly the hitch this
             // handler must not have. What the engine knows — the chapter,
             // the percent — is asked from a task, off this frame.
-            let bucket = windowBucketOf(y)
+            let bucket = windowBucketOf(y - scrollTopPad)
             if bucket != windowBucket {
               windowBucket = bucket
+              scrollTick += 1
               // 手还在动：这趟只画字。停下 120ms 后 `settled` 那一趟补图。
               if settled { settled = false }
               // Once a band, not once a frame: a session is measured in
@@ -1970,8 +1821,11 @@ component Reader(book: lib.Book) {
                 width: frame.width
                 height: tile.height
                 background: palette.paper
-                if !tile.path.isEmpty() {
-                  bookpage.BookPage(path: tile.path) {
+                if !tile.data.isEmpty() {
+                  bookpage.BookPage(path: "") {
+                    data: tile.data
+                    dataWidth: tile.pixelWidth
+                    dataHeight: tile.pixelHeight
                     grow: 1
                     // 高亮和一页一样画在带子自己的图层里：坐标都是章内的，
                     // 减去这块带子的起点就是它的像素。
@@ -2000,21 +1854,19 @@ component Reader(book: lib.Book) {
                 }
               }
             }
-            if let last = mounted.last() {
-              if last.spine + 1 >= engine.chapterCount(engineId) {
-                Text("全书完") {
-                  absolute: true
-                  top: scrollTopPad + columnHeight + 20
-                  left: 24
-                  font: .footnote
-                  color: palette.muted
-                }
+            if engine.sessionLastSpine(session) >= 0 && engine.sessionLastSpine(session) + 1 >= engine.chapterCount(engineId) {
+              Text("全书完") {
+                absolute: true
+                top: scrollTopPad + columnHeight + 20
+                left: 24
+                font: .footnote
+                color: palette.muted
               }
             }
           }
         }
       }
-    } else if pagePath.isEmpty() {
+    } else if pageData.isEmpty() {
       Column {
         grow: 1
         justify: .center
@@ -2026,7 +1878,10 @@ component Reader(book: lib.Book) {
       // column uses, with the page's top and bottom room as padding.
       View {
         grow: 1
-        bookpage.BookPage(path: pagePath) {
+        bookpage.BookPage(path: "") {
+          data: pageData
+          dataWidth: pagePixelW
+          dataHeight: pagePixelH
           width: frame.width
           height: pageHeight + pageMargins.top + pageMargins.bottom
           // 高亮画在页面自己的图层里，不挡触摸；选区在时，拖动直接调整它。

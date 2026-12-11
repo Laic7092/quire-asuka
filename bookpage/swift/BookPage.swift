@@ -17,6 +17,11 @@ import AppKit
 typealias PageImage = NSImage
 #endif
 
+/// Session pages arrive as bytes, not files. One decode at a time: a fling
+/// must not put every core on bands nobody sees, the same discipline the
+/// file cache has.
+private let pageDataQueue = DispatchQueue(label: "quire.page.data", qos: .userInitiated)
+
 /// A long press that remembers where the finger went down, and how far it has
 /// travelled since. The distance is what tells a press from a swipe: a finger
 /// already moving is a swipe — a scroll, or a page turned by hand — and a
@@ -139,6 +144,11 @@ private final class PageMapping {
     private var shown = ""
     private var requested = ""
     private var wanted = 0
+    /// A page delivered in memory: its pixel size, the last data asked for,
+    /// and the token that keeps a late decode out of the view.
+    private var dataWidth = 0
+    private var dataHeight = 0
+    private var dataWanted = 0
     /// A tap before this time is the long press's own: while it is held, and
     /// for a moment after it lifts. The two recognizers see the same lift, in
     /// no promised order, so the guard is set when the press begins, not when
@@ -312,6 +322,39 @@ private final class PageMapping {
         _ = value
     }
 
+    func setDataWidth(_ value: Int) {
+        dataWidth = value
+    }
+
+    func setDataHeight(_ value: Int) {
+        dataHeight = value
+    }
+
+    func setData(_ value: Data) {
+        guard !value.isEmpty, dataWidth > 0, dataHeight > 0 else { return }
+        dataWanted += 1
+        let token = dataWanted
+        let width = dataWidth
+        let height = dataHeight
+        pageDataQueue.async { [weak self] in
+            let image = loadPage(data: value, width: width, height: height)
+            DispatchQueue.main.async {
+                guard let self, self.dataWanted == token else { return }
+                guard let image else { return }
+                // A file page and an in-memory page are two ways to the same
+                // view: the later ask wins, and the other mode stops asking.
+                self.shown = ""
+                self.requested = ""
+                self.image = image
+#if canImport(UIKit)
+                (self.picture as? UIImageView)?.image = image
+#else
+                (self.picture as? NSImageView)?.image = image
+#endif
+            }
+        }
+    }
+
     func setPath(_ value: String) {
         // Nothing to show yet, or the page already on screen, or on its way: the
         // picture the reader is looking at must not blink out while the next one
@@ -354,6 +397,34 @@ extension SwiftBookPage: UIGestureRecognizerDelegate {
     }
 }
 #endif
+
+/// Raw RGBA8 as an image: `width` × `height` device pixels, straight alpha,
+/// one pixel to one device pixel. This is the session's path: the pixels came
+/// through Asuka, not from a file.
+private func loadPage(data: Data, width: Int, height: Int) -> PageImage? {
+    guard width > 0, height > 0, data.count >= width * height * 4 else { return nil }
+    let provider = CGDataProvider(data: data as CFData)
+    guard let provider else { return nil }
+    let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
+    guard let cg = CGImage(
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bitsPerPixel: 32,
+        bytesPerRow: width * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: info,
+        provider: provider,
+        decode: nil,
+        shouldInterpolate: false,
+        intent: .defaultIntent
+    ) else { return nil }
+#if canImport(UIKit)
+    return UIImage(cgImage: cg)
+#else
+    return NSImage(cgImage: cg, size: NSSize(width: width, height: height))
+#endif
+}
 
 /// The file as an image: `EQP1`, u32 width, u32 height, then RGBA8. Straight
 /// alpha, 8 bits a channel, sRGB — what the engine writes.

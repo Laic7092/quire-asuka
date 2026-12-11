@@ -30,6 +30,8 @@ typedef struct {
 	/// size in device pixels, and where those pixels came from.
 	unsigned char *page;
 	uint32_t width, height;
+	/// An in-memory page's size, while its pixels arrive through Asuka.
+	uint32_t data_width, data_height;
 	/// The page with the highlights over it; NULL while there are none.
 	unsigned char *shown;
 	/// The app's highlights, in the order it gave them.
@@ -266,6 +268,38 @@ static bool handle(void *ctx, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT
 	return false;
 }
 
+static void set_data_width(bookpage_BookPage *self, int64_t value) {
+	view *v = (view *)self;
+	v->data_width = value > 0 && value <= 16384 ? (uint32_t)value : 0;
+}
+
+static void set_data_height(bookpage_BookPage *self, int64_t value) {
+	view *v = (view *)self;
+	v->data_height = value > 0 && value <= 16384 ? (uint32_t)value : 0;
+}
+
+/// Raw RGBA8 from the session, turned into the BGRA rows GDI draws.
+static void set_data(bookpage_BookPage *self, asuka_bytes value) {
+	view *v = (view *)self;
+	if (v->destroyed || !value.data || v->data_width == 0 || v->data_height == 0) return;
+	size_t size = (size_t)v->data_width * v->data_height * 4;
+	if (value.len < size) return;
+	unsigned char *pixels = malloc(size);
+	if (!pixels) return;
+	memcpy(pixels, value.data, size);
+	for (size_t i = 0; i + 3 < size; i += 4) {
+		unsigned char r = pixels[i];
+		pixels[i] = pixels[i + 2];
+		pixels[i + 2] = r;
+	}
+	free(v->page);
+	v->page = pixels;
+	v->width = v->data_width;
+	v->height = v->data_height;
+	composite(v);
+	repaint(v);
+}
+
 static void set_path(bookpage_BookPage *self, const char *path) {
 	view *v = (view *)self;
 	if (v->destroyed) return;
@@ -315,6 +349,9 @@ static void destroy(bookpage_BookPage *self) {
 static const bookpage_BookPage_vtable vtable = {
 	.destroy = destroy,
 	.set_path = set_path,
+	.set_data = set_data,
+	.set_dataWidth = set_data_width,
+	.set_dataHeight = set_data_height,
 	.set_highlights = set_highlights,
 	.set_selecting = set_selecting,
 	.set_scale = set_scale,

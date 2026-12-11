@@ -36,6 +36,9 @@ export function makeBookPage(events) {
 
   let path = "";
   let bitmap = null;
+  /// An in-memory page: its pixel size, from the session's frame.
+  let dataWidth = 0;
+  let dataHeight = 0;
   let marks = [];
   let scale = 1;
   let hasSelection = false;
@@ -73,6 +76,26 @@ export function makeBookPage(events) {
       ctx.fillStyle = css(h.color);
       ctx.fillRect(h.x * s, h.y * s, h.w * s, h.h * s);
     }
+  }
+
+  function setDataWidth(next) {
+    dataWidth = next || 0;
+  }
+
+  function setDataHeight(next) {
+    dataHeight = next || 0;
+  }
+
+  function setData(next) {
+    if (!next || !next.length || dataWidth <= 0 || dataHeight <= 0) return;
+    if (next.length < dataWidth * dataHeight * 4) return;
+    // The session's pixels are already RGBA8, in the order ImageData wants.
+    path = "";
+    // The bytes behind the prop are Asuka's; keep a copy of our own.
+    bitmap = { width: dataWidth, height: dataHeight, pixels: new Uint8Array(next) };
+    canvas.width = dataWidth;
+    canvas.height = dataHeight;
+    paint();
   }
 
   function setPath(next) {
